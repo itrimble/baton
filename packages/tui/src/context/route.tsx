@@ -24,14 +24,19 @@ export type PluginRoute = {
   data?: Record<string, unknown>
 }
 
-export type Route = HomeRoute | SessionRoute | PluginRoute
+export type BatonRoute = {
+  type: "baton"
+  prompt?: PromptInfo
+}
+
+export type Route = HomeRoute | SessionRoute | PluginRoute | BatonRoute
 
 export const { use: useRoute, provider: RouteProvider, context: RouteContext } = createSimpleContext({
   name: "Route",
   init: (props: { initialRoute?: Route }) => {
     const startup = useTuiStartup()
     const [store, setStore] = createStore<Route>(
-      props.initialRoute ?? initialRoute(startup.initialRoute) ?? { type: "home" },
+      props.initialRoute ?? initialRoute(startup.initialRoute) ?? { type: "baton" },
     )
 
     return {
@@ -47,6 +52,7 @@ export const { use: useRoute, provider: RouteProvider, context: RouteContext } =
 
 function initialRoute(value: unknown): Route | undefined {
   if (!value || typeof value !== "object" || !("type" in value)) return
+  if (value.type === "baton") return { type: "baton" }
   if (value.type === "home") return { type: "home" }
   if (value.type === "session" && "sessionID" in value && typeof value.sessionID === "string") {
     return { type: "session", sessionID: value.sessionID }

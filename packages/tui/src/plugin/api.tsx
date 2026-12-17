@@ -254,7 +254,8 @@ export function createPluginContext(input: {
           host.route.navigate(destination)
         },
         current() {
-          return host.route.data
+          const current = host.route.data
+          return current.type === "baton" ? { type: "home" } : current
         },
       },
       panel: {

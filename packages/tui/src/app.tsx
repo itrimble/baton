@@ -88,6 +88,12 @@ import { clickedLink } from "./ui/link"
 import { ThemeErrorToast } from "./component/theme-error-toast"
 import { createThemeSource, ThemeProvider, useTheme, useThemes } from "./context/theme"
 import { Home } from "./routes/home"
+import { BatonWorkspace } from "./routes/baton"
+import { BatonProvider, useBaton } from "./context/baton"
+import { DialogBatonStats } from "./component/dialog-baton-stats"
+import { DialogBatonImport } from "./component/dialog-baton-import"
+import { DialogBatonSubscriptions } from "./component/dialog-baton-subscriptions"
+import { DialogBatonHelp } from "./component/dialog-baton-help"
 import { PromptHistoryProvider } from "./prompt/history"
 import { FrecencyProvider } from "./prompt/frecency"
 import { PromptStashProvider } from "./prompt/stash"
@@ -438,7 +444,9 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                                                   packages={input.packages}
                                                                                   directories={pluginDirectories}
                                                                                 >
-                                                                                  <App />
+                                                                                  <BatonProvider>
+                                                                                    <App />
+                                                                                  </BatonProvider>
                                                                                 </PluginProvider>
                                                                               </MediaProvider>
                                                                             </PanelProvider>
@@ -518,6 +526,7 @@ function App() {
   const exit = useExit()
   const promptRef = usePromptRef()
   const plugins = usePlugin()
+  const baton = useBaton()
   const clipboard = useClipboard()
   const terminalEnvironment = useTuiTerminalEnvironment()
   let paletteTimer: ReturnType<typeof setTimeout> | undefined
@@ -643,7 +652,7 @@ function App() {
           ? { type: "session", sessionID, prompt: startupPrompt }
           : startupPrompt
             ? { type: "home", prompt: startupPrompt }
-            : { type: "home" },
+            : { type: "baton" },
       )
       setResolving(false)
     })
@@ -685,8 +694,13 @@ function App() {
     if (session) active = { id: session.id, title: session.title }
     if (!terminalTitleEnabled()) return
 
+    if (route.data.type === "baton") {
+      setTerminalTitle(renderer, "Baton")
+      return
+    }
+
     if (route.data.type === "home") {
-      setTerminalTitle(renderer, "OpenCode")
+      setTerminalTitle(renderer, "Baton")
       return
     }
 
@@ -806,6 +820,78 @@ function App() {
   const connected = useConnected()
   const appCommands = createMemo(() =>
     [
+      {
+        name: "baton.workspace",
+        title: "Baton: Open Dual-Pane Workspace",
+        category: "Baton",
+        suggested: true,
+        slash: { name: "baton" },
+        run: () => {
+          route.navigate({ type: "baton" })
+          dialog.clear()
+        },
+      },
+      {
+        name: "baton.orchestrator",
+        title: "Baton: Select Cloud Orchestrator Model",
+        category: "Baton",
+        run: () => {
+          baton.openModelPicker("orchestrator")
+        },
+      },
+      {
+        name: "baton.coder",
+        title: "Baton: Select Local Coder Model",
+        category: "Baton",
+        run: () => {
+          baton.openModelPicker("coder")
+        },
+      },
+      {
+        name: "baton.stats",
+        title: "Baton: Open Live Telemetry Stats",
+        category: "Baton",
+        slash: { name: "stats" },
+        run: () => {
+          dialog.replace(() => <DialogBatonStats baton={baton} />)
+        },
+      },
+      {
+        name: "baton.import",
+        title: "Baton: Import Skills, Plugins & Harness Settings",
+        category: "Baton",
+        slash: { name: "import" },
+        run: () => {
+          dialog.replace(() => <DialogBatonImport baton={baton} />)
+        },
+      },
+      {
+        name: "baton.subscriptions",
+        title: "Baton: Connect Subscriptions & Signed-In CLIs",
+        category: "Baton",
+        slash: { name: "subscriptions", aliases: ["subs", "login"] },
+        run: () => {
+          dialog.replace(() => <DialogBatonSubscriptions baton={baton} />)
+        },
+      },
+      {
+        name: "baton.help",
+        title: "Baton: Open Harness Quick Reference",
+        category: "Baton",
+        run: () => {
+          dialog.replace(() => <DialogBatonHelp />)
+        },
+      },
+      {
+        name: "baton.classic",
+        title: "Baton: Switch to Classic Single-Pane View",
+        category: "Baton",
+        slash: { name: "classic" },
+        run: () => {
+          route.navigate({ type: "home" })
+          dialog.clear()
+        },
+      },
       {
         name: COMMAND_PALETTE_COMMAND,
         title: "Show command palette",
@@ -1508,6 +1594,9 @@ function App() {
                 <SessionTabs />
               </Show>
               <Switch>
+                <Match when={route.data.type === "baton"}>
+                  <BatonWorkspace />
+                </Match>
                 <Match when={route.data.type === "home"}>
                   <Home />
                 </Match>
@@ -1537,7 +1626,13 @@ function App() {
           <PaneResizeHandle resize={tabsResize} left={tabsResize.size() - 1} />
         </Show>
       </box>
-      <Show when={devtools() && !(route.data.type === "plugin" && route.data.id === "opencode.stats")}>
+      <Show
+        when={
+          devtools() &&
+          !(route.data.type === "plugin" && route.data.id === "opencode.stats") &&
+          (route.data.type !== "baton" || config.data.debug?.devtools === true)
+        }
+      >
         <DevToolsBar />
       </Show>
       <Show when={!startup.skipInitialLoading}>

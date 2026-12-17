@@ -1,0 +1,1326 @@
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js"
+import { TextAttributes, type TextareaRenderable } from "@opentui/core"
+import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client"
+import { useBaton } from "../../context/baton"
+import { useData } from "../../context/data"
+import { useLocation } from "../../context/location"
+import { useTheme } from "../../context/theme"
+import { useRoute } from "../../context/route"
+import { useDialog } from "../../ui/dialog"
+import { useTerminalDimensions } from "../../util/terminal-dimensions"
+import { useConfig, useCursorStyle } from "../../config"
+import { Keymap } from "../../context/keymap"
+import { SplitBorder } from "../../ui/border"
+import { Spinner } from "../../component/spinner"
+import { PatchDiff } from "../../component/patch-diff"
+import { DialogConfig } from "../../component/dialog-config"
+import { DialogMcp } from "../../component/dialog-mcp"
+import { DialogSkill } from "../../component/dialog-skill"
+import { DialogThemeList } from "../../component/dialog-theme-list"
+import { DialogUsage } from "../../component/usage"
+import { DialogStatus } from "../../component/dialog-status"
+import { DialogIntegration } from "../../component/dialog-integration"
+import { DialogModel } from "../../component/dialog-model"
+import { DialogBatonStats } from "../../component/dialog-baton-stats"
+import { DialogBatonImport } from "../../component/dialog-baton-import"
+import { DialogBatonSubscriptions } from "../../component/dialog-baton-subscriptions"
+import { DialogBatonHelp } from "../../component/dialog-baton-help"
+import { BatonPipeline } from "../../component/baton-pipeline"
+import { PermissionPrompt } from "../session/permission"
+import { getScrollAcceleration } from "../../util/scroll"
+import { useToast } from "../../ui/toast"
+import type { BatonCliMessage, BatonTask, ModelSelection } from "../../baton/types"
+import { cliHarnessDisplayName, isCliHarnessModel } from "../../baton/subscriptions"
+import { filterSlashCommands, resolveSlashCommand } from "../../baton/commands"
+import {
+  NF,
+  RELAY_DOTS,
+  batonPassBanner,
+  phaseTagline,
+  providerIcon,
+  renderSparkline,
+} from "../../baton/icons"
+import {
+  formatBytesGiB,
+  formatContextKi,
+  formatTokensCompact,
+  formatTps,
+  formatTtft,
+  selectActiveHost,
+} from "../../baton/telemetry"
+
+type InputMode = "handoff" | "orchestrator" | "coder"
+type DrawerTab = "tasks" | "diff" | "tests" | "stats"
+
+function formatModel(model: ModelSelection | null): string {
+  if (!model) return "unassigned"
+  return `${model.providerID}/${model.modelID}`
+}
+
+function summarizeTool(part: SessionMessageAssistantTool): { badge: string; detail: string; failed: boolean } {
+  const state = part.state
+  if (state.status === "streaming") return { badge: "...", detail: part.name, failed: false }
+  if (state.status === "running") return { badge: "RUN", detail: part.name, failed: false }
+  if (state.status === "error") {
+    return { badge: "ERR", detail: `${part.name}: ${state.error.message}`, failed: true }
+  }
+  const target =
+    typeof state.input.filePath === "string"
+      ? state.input.filePath
+      : typeof state.input.path === "string"
+        ? state.input.path
+        : typeof state.input.command === "string"
+          ? state.input.command
+          : typeof state.input.pattern === "string"
+            ? state.input.pattern
+            : ""
+  const suffix = target ? ` — ${target.slice(0, 60)}` : ""
+  return { badge: "OK", detail: `${part.name}${suffix}`, failed: false }
+}
+
+function MessageFeed(props: {
+  sessionID: string | null
+  emptyTitle: string
+  emptyHint: string
+  accentColor: () => ReturnType<typeof useTheme>["text"]["base"]
+}) {
+  const data = useData()
+  const theme = useTheme()
+  const config = useConfig().data
+  const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
+  const messages = createMemo<readonly SessionMessageInfo[]>(() =>
+    props.sessionID ? data.session.message.list(props.sessionID) : [],
+  )
+
+  return (
+    <Show
+      when={messages().length > 0}
+      fallback={
+        <box flexGrow={1} padding={1} justifyContent="center" alignItems="flex-start" flexDirection="column" gap={1}>
+          <text fg={props.accentColor()} attributes={TextAttributes.BOLD}>
+            {props.emptyTitle}
+          </text>
+          <text fg={theme.text.muted}>{props.emptyHint}</text>
+        </box>
+      }
+    >
+      <scrollbox
+        flexGrow={1}
+        stickyScroll={true}
+        stickyStart="bottom"
+        scrollAcceleration={scrollAcceleration()}
+        verticalScrollbarOptions={{
+          paddingLeft: 1,
+          visible: true,
+          trackOptions: {
+            backgroundColor: theme.background.base,
+            foregroundColor: theme.border.base,
+          },
+        }}
+      >
+        <box flexDirection="column" gap={1} paddingRight={1}>
+          <For each={messages()}>
+            {(msg) => (
+              <Switch>
+                <Match when={msg.type === "user"}>
+                  <box
+                    border={["left"]}
+                    customBorderChars={SplitBorder.customBorderChars}
+                    borderColor={theme.border.base}
+                    paddingLeft={1}
+                    flexDirection="column"
+                  >
+                    <text fg={theme.text.muted} attributes={TextAttributes.BOLD}>
+                      PROMPT
+                    </text>
+                    <text fg={theme.text.base}>{msg.type === "user" ? msg.text : ""}</text>
+                  </box>
+                </Match>
+                <Match when={msg.type === "assistant"}>
+                  <box flexDirection="column" gap={0}>
+                    <For each={msg.type === "assistant" ? msg.content : []}>
+                      {(part) => (
+                        <Switch>
+                          <Match when={part.type === "reasoning" && part.text.trim().length > 0}>
+                            <text fg={theme.text.faint}>
+                              {`[thinking] ${part.type === "reasoning" ? part.text.slice(0, 240) : ""}`}
+                            </text>
+                          </Match>
+                          <Match when={part.type === "text" && part.text.trim().length > 0}>
+                            <text fg={theme.text.base}>{part.type === "text" ? part.text : ""}</text>
+                          </Match>
+                          <Match when={part.type === "tool"}>
+                            {(() => {
+                              if (part.type !== "tool") return null
+                              const info = summarizeTool(part)
+                              return (
+                                <text fg={info.failed ? theme.text.feedback.error.base : theme.text.muted}>
+                                  {`  [${info.badge}] ${info.detail}`}
+                                </text>
+                              )
+                            })()}
+                          </Match>
+                        </Switch>
+                      )}
+                    </For>
+                    <Show when={msg.type === "assistant" && msg.error}>
+                      <text fg={theme.text.feedback.error.base}>
+                        {msg.type === "assistant" && msg.error ? `Error: ${msg.error.message}` : ""}
+                      </text>
+                    </Show>
+                  </box>
+                </Match>
+                <Match when={msg.type === "idle" && msg.outcome === "failed"}>
+                  <text fg={theme.text.feedback.error.base}>
+                    {msg.type === "idle" && msg.outcome === "failed" && msg.error
+                      ? `Execution failed: ${String((msg.error as { message?: unknown }).message ?? "unknown error")}`
+                      : "Execution failed"}
+                  </text>
+                </Match>
+              </Switch>
+            )}
+          </For>
+        </box>
+      </scrollbox>
+    </Show>
+  )
+}
+
+function CliMessageFeed(props: {
+  messages: readonly BatonCliMessage[]
+  emptyTitle: string
+  emptyHint: string
+  accentColor: () => ReturnType<typeof useTheme>["text"]["base"]
+}) {
+  const theme = useTheme()
+  const config = useConfig().data
+  const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
+
+  return (
+    <Show
+      when={props.messages.length > 0}
+      fallback={
+        <box flexGrow={1} padding={1} justifyContent="center" alignItems="flex-start" flexDirection="column" gap={1}>
+          <text fg={props.accentColor()} attributes={TextAttributes.BOLD}>
+            {props.emptyTitle}
+          </text>
+          <text fg={theme.text.muted}>{props.emptyHint}</text>
+        </box>
+      }
+    >
+      <scrollbox
+        flexGrow={1}
+        stickyScroll={true}
+        stickyStart="bottom"
+        scrollAcceleration={scrollAcceleration()}
+        verticalScrollbarOptions={{
+          paddingLeft: 1,
+          visible: true,
+          trackOptions: {
+            backgroundColor: theme.background.base,
+            foregroundColor: theme.border.base,
+          },
+        }}
+      >
+        <box flexDirection="column" gap={1} paddingRight={1}>
+          <For each={props.messages}>
+            {(msg) => (
+              <Switch>
+                <Match when={msg.role === "user"}>
+                  <box
+                    border={["left"]}
+                    customBorderChars={SplitBorder.customBorderChars}
+                    borderColor={theme.border.base}
+                    paddingLeft={1}
+                    flexDirection="column"
+                  >
+                    <text fg={theme.text.muted} attributes={TextAttributes.BOLD}>
+                      PROMPT
+                    </text>
+                    <text fg={theme.text.base}>{msg.text}</text>
+                  </box>
+                </Match>
+                <Match when={msg.role === "assistant"}>
+                  <box flexDirection="column" gap={0}>
+                    <Show when={msg.text.trim().length > 0}>
+                      <text fg={theme.text.base}>{msg.text}</text>
+                    </Show>
+                    <Show when={msg.streaming && msg.text.trim().length === 0}>
+                      <text fg={theme.text.muted}>Running mcode exec…</text>
+                    </Show>
+                    <Show when={msg.error}>
+                      <text fg={theme.text.feedback.error.base}>{`Error: ${msg.error}`}</text>
+                    </Show>
+                  </box>
+                </Match>
+              </Switch>
+            )}
+          </For>
+        </box>
+      </scrollbox>
+    </Show>
+  )
+}
+
+function taskMarker(status: BatonTask["status"]): string {
+  switch (status) {
+    case "done":
+      return "[x]"
+    case "in_progress":
+      return "[~]"
+    case "failed":
+      return "[!]"
+    default:
+      return "[ ]"
+  }
+}
+
+export function BatonWorkspace() {
+  const baton = useBaton()
+  const data = useData()
+  const location = useLocation()
+  const theme = useTheme()
+  const route = useRoute()
+  const dialog = useDialog()
+  const toast = useToast()
+  const dimensions = useTerminalDimensions()
+  const cursorStyle = useCursorStyle()
+  const config = useConfig().data
+
+  const [mode, setMode] = createSignal<InputMode>("handoff")
+  const [drawerOpen, setDrawerOpen] = createSignal(dimensions().height >= 26)
+  const [drawerTab, setDrawerTab] = createSignal<DrawerTab>("tasks")
+  const [animTick, setAnimTick] = createSignal(0)
+  const [nowMs, setNowMs] = createSignal(Date.now())
+  const [inputText, setInputText] = createSignal("")
+  const [slashIndex, setSlashIndex] = createSignal(0)
+  const [slashDismissed, setSlashDismissed] = createSignal(false)
+  let textarea: TextareaRenderable | undefined
+
+  const wide = createMemo(() => dimensions().width >= 100)
+  const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
+
+  const useCliOrchestrator = createMemo(() => isCliHarnessModel(baton.state.orchestratorModel))
+  const useCliCoder = createMemo(() => isCliHarnessModel(baton.state.coderModel))
+
+  const slashMatches = createMemo(() => (slashDismissed() ? [] : filterSlashCommands(inputText(), 8)))
+  const slashPopupOpen = createMemo(() => slashMatches().length > 0)
+
+  createEffect(() => {
+    const max = slashMatches().length
+    if (max === 0) {
+      setSlashIndex(0)
+      return
+    }
+    if (slashIndex() >= max) {
+      setSlashIndex(max - 1)
+    }
+  })
+
+  const orchestratorBusy = createMemo(
+    () =>
+      baton.state.orchestratorCliBusy ||
+      Boolean(
+        baton.state.orchestratorSessionID &&
+          !baton.state.orchestratorSessionID.startsWith("cli:") &&
+          data.session.status(baton.state.orchestratorSessionID) === "running",
+      ),
+  )
+  const coderBusy = createMemo(
+    () =>
+      baton.state.coderCliBusy ||
+      Boolean(
+        baton.state.coderSessionID &&
+          !baton.state.coderSessionID.startsWith("cli:") &&
+          data.session.status(baton.state.coderSessionID) === "running",
+      ),
+  )
+
+  const animActive = createMemo(
+    () => baton.isRunning() || orchestratorBusy() || coderBusy() || baton.transition.until > nowMs(),
+  )
+
+  createEffect(() => {
+    if (!animActive()) return
+    const timer = setInterval(() => {
+      setAnimTick((tick) => (tick + 1) % 10000)
+      setNowMs(Date.now())
+    }, 140)
+    onCleanup(() => clearInterval(timer))
+  })
+
+  const pendingPermission = createMemo(() => {
+    const id = baton.state.coderSessionID
+    if (!id) return undefined
+    return data.session.permission.list(id)?.[0]
+  })
+
+  function focusInput() {
+    setTimeout(() => {
+      if (!textarea || textarea.isDestroyed) return
+      if (dialog.stack.length > 0 || pendingPermission()) return
+      textarea.focus()
+    }, 10)
+  }
+
+  onMount(() => {
+    focusInput()
+  })
+
+  createEffect(() => {
+    if (dialog.stack.length === 0 && !pendingPermission()) {
+      focusInput()
+    }
+  })
+
+  function cycleMode() {
+    const current = mode()
+    const next: InputMode =
+      current === "handoff" ? "orchestrator" : current === "orchestrator" ? "coder" : "handoff"
+    setMode(next)
+    setNowMs(Date.now())
+    baton.pulseTransition(
+      "phase",
+      next === "handoff"
+        ? "Mode -> Baton Relay"
+        : next === "orchestrator"
+          ? "Mode -> Direct Orchestrator"
+          : "Mode -> Direct Coder",
+      next === "coder" ? "to-coder" : "to-orch",
+      1500,
+    )
+  }
+
+  function fillCommand(commandText: string) {
+    if (!textarea || textarea.isDestroyed) return
+    textarea.setText(commandText)
+    textarea.gotoLineEnd()
+    setInputText(commandText)
+    setSlashDismissed(false)
+    focusInput()
+  }
+
+  function runSlashCommand(cmdName: string, arg: string) {
+    switch (cmdName.toLowerCase()) {
+      case "orchestrator":
+      case "orch":
+        if (arg) {
+          baton.pulseTransition("phase", "Direct -> Orchestrator", "to-orch", 1500)
+          void baton.sendDirect("orchestrator", arg)
+          return
+        }
+        baton.openModelPicker("orchestrator")
+        return
+      case "coder":
+      case "local":
+        if (arg) {
+          baton.pulseTransition("phase", "Direct -> Coder", "to-coder", 1500)
+          void baton.sendDirect("coder", arg)
+          return
+        }
+        baton.openModelPicker("coder")
+        return
+      case "models":
+      case "model": {
+        const lower = arg.toLowerCase()
+        if (lower === "all" || lower === "catalog") {
+          dialog.replace(() => <DialogModel />)
+          return
+        }
+        if (lower === "coder" || lower === "local") {
+          baton.openModelPicker("coder")
+          return
+        }
+        baton.openModelPicker("orchestrator")
+        return
+      }
+      case "settings":
+      case "config":
+        dialog.replace(() => <DialogConfig />)
+        return
+      case "help":
+      case "?":
+        dialog.replace(() => <DialogBatonHelp />)
+        return
+      case "stats":
+      case "telemetry":
+        if (arg.toLowerCase() === "drawer") {
+          setDrawerOpen(true)
+          setDrawerTab("stats")
+          void baton.refreshTelemetry()
+          return
+        }
+        dialog.replace(() => <DialogBatonStats baton={baton} />)
+        return
+      case "import":
+      case "plugins":
+        dialog.replace(() => <DialogBatonImport baton={baton} />)
+        return
+      case "subscriptions":
+      case "subscription":
+      case "subs":
+      case "sub":
+      case "login":
+      case "auth":
+        dialog.replace(() => <DialogBatonSubscriptions baton={baton} />)
+        return
+      case "skills":
+        if (arg.toLowerCase() === "import") {
+          dialog.replace(() => <DialogBatonImport baton={baton} />)
+          return
+        }
+        dialog.replace(() => (
+          <DialogSkill
+            location={location.ref}
+            onSelect={(skill) => {
+              if (textarea && !textarea.isDestroyed) {
+                textarea.insertText(`/${skill} `)
+                setInputText(textarea.plainText)
+              }
+              dialog.clear()
+            }}
+          />
+        ))
+        return
+      case "mcp":
+        dialog.replace(() => <DialogMcp />)
+        return
+      case "themes":
+      case "theme":
+        dialog.replace(() => <DialogThemeList />)
+        return
+      case "usage":
+        dialog.replace(() => <DialogUsage />)
+        return
+      case "status":
+        dialog.replace(() => <DialogStatus />)
+        return
+      case "connect":
+        dialog.replace(() => <DialogIntegration />)
+        return
+      case "test":
+      case "tests":
+        setDrawerOpen(true)
+        setDrawerTab("tests")
+        void baton.runTestsNow(arg || undefined)
+        return
+      case "review":
+        void baton.runReviewNow()
+        return
+      case "diff":
+        setDrawerOpen(true)
+        setDrawerTab("diff")
+        void baton.refreshDiff()
+        return
+      case "tasks":
+        setDrawerOpen(true)
+        setDrawerTab("tasks")
+        return
+      case "drawer":
+        setDrawerOpen((open) => {
+          const next = !open
+          if (next && drawerTab() === "diff") void baton.refreshDiff()
+          if (next && drawerTab() === "stats") void baton.refreshTelemetry()
+          return next
+        })
+        return
+      case "rounds": {
+        const parsed = Number(arg)
+        if (!Number.isFinite(parsed) || parsed < 1) {
+          toast.show({ variant: "warning", message: "Usage: /rounds <1-8>" })
+          return
+        }
+        baton.setMaxRounds(parsed)
+        toast.show({ variant: "info", message: `Max rounds set to ${baton.state.maxRounds}` })
+        return
+      }
+      case "abort":
+      case "stop":
+        void baton.abort()
+        return
+      case "reset":
+      case "clear":
+        baton.resetWorkspace()
+        return
+      case "classic":
+      case "home":
+        route.navigate({ type: "home" })
+        return
+      default:
+        toast.show({
+          variant: "info",
+          message:
+            "Try /subs, /models, /settings, /stats, /import, /skills, /mcp, /themes, /help, /classic",
+        })
+        return
+    }
+  }
+
+  function submit() {
+    if (!textarea || textarea.isDestroyed) return
+    const raw = textarea.plainText.trim()
+    if (!raw) return
+    textarea.setText("")
+    setInputText("")
+    setSlashDismissed(false)
+
+    if (raw.startsWith("/")) {
+      const [cmd, ...rest] = raw.slice(1).split(/\s+/)
+      const arg = rest.join(" ").trim()
+      const exact = resolveSlashCommand(cmd ?? "")
+      if (!exact && !arg && slashPopupOpen()) {
+        const highlighted = slashMatches()[slashIndex()]
+        if (highlighted) {
+          if (highlighted.takesArg) {
+            fillCommand(`/${highlighted.name} `)
+            return
+          }
+          runSlashCommand(highlighted.name, "")
+          return
+        }
+      }
+      if (exact?.takesArg && !arg) {
+        fillCommand(`/${exact.name} `)
+        return
+      }
+      runSlashCommand(exact?.name ?? cmd ?? "", arg)
+      return
+    }
+
+    const currentMode = mode()
+    if (currentMode === "handoff") {
+      void baton.runHandoff(raw)
+    } else if (currentMode === "orchestrator") {
+      void baton.sendDirect("orchestrator", raw)
+    } else {
+      void baton.sendDirect("coder", raw)
+    }
+  }
+
+  Keymap.createLayer(() => ({
+    mode: "base",
+    enabled: () => slashPopupOpen() && dialog.stack.length === 0 && !pendingPermission(),
+    priority: 10,
+    commands: [
+      {
+        id: "baton.slash.up",
+        bind: "up",
+        title: "Previous slash command",
+        group: "Baton",
+        run: () => {
+          const count = slashMatches().length
+          if (count > 0) setSlashIndex((idx) => (idx - 1 + count) % count)
+        },
+      },
+      {
+        id: "baton.slash.prev",
+        bind: "ctrl+p",
+        title: "Previous slash command",
+        group: "Baton",
+        run: () => {
+          const count = slashMatches().length
+          if (count > 0) setSlashIndex((idx) => (idx - 1 + count) % count)
+        },
+      },
+      {
+        id: "baton.slash.down",
+        bind: "down",
+        title: "Next slash command",
+        group: "Baton",
+        run: () => {
+          const count = slashMatches().length
+          if (count > 0) setSlashIndex((idx) => (idx + 1) % count)
+        },
+      },
+      {
+        id: "baton.slash.next",
+        bind: "ctrl+n",
+        title: "Next slash command",
+        group: "Baton",
+        run: () => {
+          const count = slashMatches().length
+          if (count > 0) setSlashIndex((idx) => (idx + 1) % count)
+        },
+      },
+      {
+        id: "baton.slash.complete",
+        bind: "tab",
+        title: "Complete slash command",
+        group: "Baton",
+        run: () => {
+          const chosen = slashMatches()[slashIndex()]
+          if (!chosen) return
+          fillCommand(`/${chosen.name}${chosen.takesArg ? " " : ""}`)
+        },
+      },
+      {
+        id: "baton.slash.dismiss",
+        bind: "escape",
+        title: "Dismiss slash menu",
+        group: "Baton",
+        run: () => setSlashDismissed(true),
+      },
+    ],
+  }))
+
+  Keymap.createLayer(() => ({
+    mode: "base",
+    enabled: () => dialog.stack.length === 0 && !pendingPermission(),
+    priority: 1,
+    commands: [
+      {
+        id: "baton.pick.orchestrator",
+        bind: "ctrl+o",
+        title: "Pick Cloud Orchestrator",
+        group: "Baton",
+        run: () => baton.openModelPicker("orchestrator"),
+      },
+      {
+        id: "baton.pick.coder",
+        bind: "ctrl+k",
+        title: "Pick Local Coder",
+        group: "Baton",
+        run: () => baton.openModelPicker("coder"),
+      },
+      {
+        id: "baton.toggle.drawer",
+        bind: "ctrl+d",
+        title: "Toggle shared state drawer",
+        group: "Baton",
+        run: () => setDrawerOpen((open) => !open),
+      },
+      {
+        id: "baton.run.review",
+        bind: "ctrl+r",
+        title: "Run Orchestrator review",
+        group: "Baton",
+        run: () => void baton.runReviewNow(),
+      },
+      {
+        id: "baton.run.tests",
+        bind: "ctrl+t",
+        title: "Run tests",
+        group: "Baton",
+        run: () => {
+          setDrawerOpen(true)
+          setDrawerTab("tests")
+          void baton.runTestsNow()
+        },
+      },
+      {
+        id: "baton.cycle.mode",
+        bind: "tab",
+        title: "Cycle target mode",
+        group: "Baton",
+        run: () => {
+          if (slashPopupOpen()) return
+          cycleMode()
+        },
+      },
+      {
+        id: "baton.open.stats",
+        bind: "ctrl+g",
+        title: "Open live telemetry stats",
+        group: "Baton",
+        run: () => dialog.replace(() => <DialogBatonStats baton={baton} />),
+      },
+      {
+        id: "baton.open.import",
+        bind: "ctrl+i",
+        title: "Import global skills, plugins, and settings",
+        group: "Baton",
+        run: () => dialog.replace(() => <DialogBatonImport baton={baton} />),
+      },
+      {
+        id: "baton.open.subscriptions",
+        bind: "ctrl+u",
+        title: "Connect subscriptions & signed-in CLIs",
+        group: "Baton",
+        run: () => dialog.replace(() => <DialogBatonSubscriptions baton={baton} />),
+      },
+    ],
+  }))
+
+  const activeCluster = createMemo(() =>
+    selectActiveHost(baton.stats.labRouter, baton.state.coderModel?.modelID),
+  )
+
+  const telemetryLine = createMemo(() => {
+    const cluster = activeCluster()
+    const isOrchPhase = baton.state.phase === "planning" || baton.state.phase === "reviewing"
+    const roleTiming = isOrchPhase ? baton.stats.orchestrator : baton.stats.coder
+    const fallbackHost = cluster.host
+    const evalVal = roleTiming.evalTps ?? fallbackHost?.tps
+    const prefillVal = roleTiming.prefillTps
+    const ttftVal = roleTiming.ttftMs
+    const quantVal = roleTiming.quant ?? cluster.model?.quant ?? "--"
+    const kvStr = fallbackHost?.kvPoolTokens
+      ? `${formatContextKi(fallbackHost.kvUsedTokens)}/${formatContextKi(fallbackHost.kvPoolTokens)}`
+      : "--"
+    const ctxStr = cluster.model?.ctx ? ` · ctx ${formatContextKi(cluster.model.ctx)}` : ""
+    const vramStr = fallbackHost?.gttTotalBytes
+      ? `${formatBytesGiB(fallbackHost.gttUsedBytes)}/${formatBytesGiB(fallbackHost.gttTotalBytes)}(${fallbackHost.gttUsedPct ?? 0}%)`
+      : "--"
+    const hostLabel = fallbackHost?.name ?? baton.stats.hostname
+    const spark = renderSparkline(roleTiming.tpsHistory, 6)
+    return `${NF.host} ${hostLabel} · ${NF.folder} ${baton.stats.projectFolder} · ${NF.speed} ${formatTps(evalVal)}t/s ${spark} · prefill ${formatTps(prefillVal)} · ${NF.clock} ${formatTtft(ttftVal)} · ${NF.kv} kv ${kvStr}${ctxStr} · ${NF.quant} ${quantVal} · ${NF.chip} ${vramStr}`
+  })
+
+  const relayStatusBanner = createMemo(() => {
+    if (baton.transition.until > nowMs() && baton.transition.label) {
+      return `${NF.baton} ${baton.transition.label}`
+    }
+    if (baton.isRunning()) {
+      const orchShort = baton.state.orchestratorModel?.modelID ?? "orch"
+      const coderShort = baton.state.coderModel?.modelID ?? "coder"
+      return batonPassBanner(baton.state.phase, animTick(), orchShort.slice(0, 14), coderShort.slice(0, 16))
+    }
+    return phaseTagline(baton.state.phase, animTick())
+  })
+
+  const phaseColor = createMemo(() => {
+    switch (baton.state.phase) {
+      case "done":
+        return theme.text.feedback.success.base
+      case "error":
+        return theme.text.feedback.error.base
+      case "planning":
+      case "reviewing":
+        return theme.text.feedback.info.base
+      case "coding":
+      case "testing":
+        return theme.text.feedback.warning.base
+      default:
+        return theme.text.muted
+    }
+  })
+
+  const testBadgeColor = createMemo(() => {
+    switch (baton.state.testStatus.status) {
+      case "passed":
+        return theme.text.feedback.success.base
+      case "failed":
+        return theme.text.feedback.error.base
+      case "running":
+        return theme.text.feedback.warning.base
+      default:
+        return theme.text.muted
+    }
+  })
+
+  const modeLabel = createMemo(() => {
+    const current = mode()
+    if (!wide()) {
+      if (current === "handoff") return "HANDOFF"
+      if (current === "orchestrator") return "ORCH"
+      return "CODER"
+    }
+    if (current === "handoff") return "HANDOFF (Orchestrator → Coder)"
+    if (current === "orchestrator") return "DIRECT → Orchestrator"
+    return "DIRECT → Coder"
+  })
+
+  return (
+    <box flexGrow={1} flexDirection="column" paddingLeft={1} paddingRight={1} paddingTop={0} paddingBottom={0} gap={0}>
+      {/* Top Header Bar */}
+      <box
+        flexShrink={0}
+        flexDirection="column"
+        border={["bottom"]}
+        customBorderChars={SplitBorder.customBorderChars}
+        borderColor={theme.border.base}
+        paddingLeft={1}
+        paddingRight={1}
+        gap={0}
+      >
+        <box flexDirection="row" justifyContent="space-between" alignItems="center">
+          <box flexDirection="row" gap={2} alignItems="center">
+            <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
+              {`${NF.baton} BATON`}
+            </text>
+            <text fg={phaseColor()} attributes={TextAttributes.BOLD}>
+              {baton.state.phase.toUpperCase()}
+              {baton.isRunning() ? ` ${RELAY_DOTS[animTick() % RELAY_DOTS.length]}` : ""}
+            </text>
+            <text fg={theme.text.muted}>{`R${baton.state.round}/${baton.state.maxRounds}`}</text>
+            <Show when={wide()}>
+              <text fg={baton.transition.until > nowMs() ? theme.text.feedback.warning.base : theme.text.faint}>
+                {relayStatusBanner()}
+              </text>
+            </Show>
+          </box>
+          <box flexDirection="row" gap={2} alignItems="center">
+            <box
+              onMouseUp={() => {
+                setDrawerOpen(true)
+                setDrawerTab("diff")
+                void baton.refreshDiff()
+              }}
+            >
+              <text fg={theme.text.muted}>
+                {`Diff: +${baton.state.diffStats.additions} -${baton.state.diffStats.deletions} (${baton.state.diffStats.files}f)`}
+              </text>
+            </box>
+            <box
+              onMouseUp={() => {
+                setDrawerOpen(true)
+                setDrawerTab("tests")
+              }}
+            >
+              <text fg={testBadgeColor()}>{`Tests: ${baton.state.testStatus.status.toUpperCase()}`}</text>
+            </box>
+            <box onMouseUp={() => dialog.replace(() => <DialogBatonStats baton={baton} />)}>
+              <text fg={theme.text.feedback.info.base}>{`[${NF.stats} Stats]`}</text>
+            </box>
+            <box onMouseUp={() => dialog.replace(() => <DialogBatonSubscriptions baton={baton} />)}>
+              <text fg={theme.text.feedback.success.base}>{`[${NF.badge} Subs]`}</text>
+            </box>
+            <box onMouseUp={() => dialog.replace(() => <DialogBatonImport baton={baton} />)}>
+              <text fg={theme.text.muted}>{`[${NF.skill} Import]`}</text>
+            </box>
+            <box onMouseUp={() => dialog.replace(() => <DialogBatonHelp />)}>
+              <text fg={theme.text.faint}>[Help]</text>
+            </box>
+            <box onMouseUp={() => route.navigate({ type: "home" })}>
+              <text fg={theme.text.faint}>[Classic]</text>
+            </box>
+          </box>
+        </box>
+
+        <box flexDirection="row" gap={2} alignItems="center">
+          <box onMouseUp={() => baton.openModelPicker("orchestrator")}>
+            <text fg={theme.text.feedback.info.base}>
+              {`[Ctrl+O] ${providerIcon(baton.state.orchestratorModel ?? undefined)} Orch: ${formatModel(baton.state.orchestratorModel)}`}
+            </text>
+          </box>
+          <box onMouseUp={() => baton.openModelPicker("coder")}>
+            <text fg={theme.text.feedback.warning.base}>
+              {`[Ctrl+K] ${providerIcon(baton.state.coderModel ?? undefined)} Coder: ${formatModel(baton.state.coderModel)}`}
+            </text>
+          </box>
+        </box>
+
+        <box onMouseUp={() => dialog.replace(() => <DialogBatonStats baton={baton} />)}>
+          <text fg={baton.stats.labRouter.reachable ? theme.text.muted : theme.text.faint} wrapMode="none">
+            {telemetryLine()}
+          </text>
+        </box>
+      </box>
+
+      {/* Startup & Phase Relay Pipeline */}
+      <Show when={dimensions().height >= 26}>
+        <BatonPipeline phase={baton.state.phase} />
+      </Show>
+
+      {/* Dual-Pane Split Viewport */}
+      <box flexGrow={1} minHeight={3} overflow="hidden" flexDirection={wide() ? "row" : "column"} gap={1} paddingTop={0}>
+        {/* Left/Top Pane: Cloud Orchestrator */}
+        <box
+          flexGrow={1}
+          flexBasis={0}
+          minWidth={0}
+          minHeight={0}
+          flexDirection="column"
+          border={["top", "right", "bottom", "left"]}
+          customBorderChars={SplitBorder.customBorderChars}
+          borderColor={
+            orchestratorBusy() || baton.state.phase === "planning" || baton.state.phase === "reviewing"
+              ? theme.text.feedback.info.base
+              : theme.border.base
+          }
+          paddingLeft={1}
+          paddingRight={1}
+        >
+          <box flexShrink={0} flexDirection="row" justifyContent="space-between" alignItems="center">
+            <text fg={theme.text.feedback.info.base} attributes={TextAttributes.BOLD}>
+              {`${providerIcon(baton.state.orchestratorModel ?? undefined)} CLOUD ORCHESTRATOR · ${formatModel(baton.state.orchestratorModel)}`}
+            </text>
+            <Show when={orchestratorBusy()} fallback={<text fg={theme.text.faint}>Architect / Reviewer</text>}>
+              <Spinner color={theme.text.feedback.info.base}>Thinking</Spinner>
+            </Show>
+          </box>
+            <Show
+            when={!useCliOrchestrator()}
+            fallback={
+              <CliMessageFeed
+                messages={baton.state.orchestratorCliMessages}
+                emptyTitle={`Architect & Reviewer (${cliHarnessDisplayName(baton.state.orchestratorModel)})`}
+                emptyHint="Type a task below to start a Baton handoff, or press Ctrl+O / Ctrl+U to change subscription."
+                accentColor={() => theme.text.feedback.info.base}
+              />
+            }
+          >
+            <MessageFeed
+              sessionID={baton.state.orchestratorSessionID}
+              emptyTitle="Architect & Reviewer (Read-Only)"
+              emptyHint="Type a task below to start a Baton handoff, or press Ctrl+O to pick your Cloud Orchestrator."
+              accentColor={() => theme.text.feedback.info.base}
+            />
+          </Show>
+        </box>
+
+        {/* Right/Bottom Pane: Local Coder */}
+        <box
+          flexGrow={1}
+          flexBasis={0}
+          minWidth={0}
+          minHeight={0}
+          flexDirection="column"
+          border={["top", "right", "bottom", "left"]}
+          customBorderChars={SplitBorder.customBorderChars}
+          borderColor={
+            coderBusy() || baton.state.phase === "coding"
+              ? theme.text.feedback.warning.base
+              : theme.border.base
+          }
+          paddingLeft={1}
+          paddingRight={1}
+        >
+          <box flexShrink={0} flexDirection="row" justifyContent="space-between" alignItems="center">
+            <text fg={theme.text.feedback.warning.base} attributes={TextAttributes.BOLD}>
+              {`${providerIcon(baton.state.coderModel ?? undefined)} LOCAL CODER · ${formatModel(baton.state.coderModel)}`}
+            </text>
+            <Show when={coderBusy()} fallback={<text fg={theme.text.faint}>Editor / Tools</text>}>
+              <Spinner color={theme.text.feedback.warning.base}>Editing</Spinner>
+            </Show>
+          </box>
+          <Show
+            when={!useCliCoder()}
+            fallback={
+              <CliMessageFeed
+                messages={baton.state.coderCliMessages}
+                emptyTitle={`Local Coder (${cliHarnessDisplayName(baton.state.coderModel)})`}
+                emptyHint="Applies plans directly in the workspace via your CLI subscription. Press Ctrl+K / Ctrl+U to switch."
+                accentColor={() => theme.text.feedback.warning.base}
+              />
+            }
+          >
+            <MessageFeed
+              sessionID={baton.state.coderSessionID}
+              emptyTitle="Local Coder (Editor & Tools)"
+              emptyHint="Applies the Architect's plan with file edits and tools. Press Ctrl+K to pick your Local Coder."
+              accentColor={() => theme.text.feedback.warning.base}
+            />
+          </Show>
+        </box>
+      </box>
+
+      {/* Shared State Drawer */}
+      <box
+        flexShrink={0}
+        flexDirection="column"
+        border={["top", "right", "bottom", "left"]}
+        customBorderChars={SplitBorder.customBorderChars}
+        borderColor={theme.border.base}
+        marginTop={0}
+        paddingLeft={1}
+        paddingRight={1}
+        height={drawerOpen() ? (dimensions().height >= 34 ? 8 : 5) : 3}
+      >
+        <box flexShrink={0} flexDirection="row" justifyContent="space-between" alignItems="center">
+          <box flexDirection="row" gap={2}>
+            <box
+              onMouseUp={() => {
+                setDrawerOpen(true)
+                setDrawerTab("tasks")
+              }}
+            >
+              <text
+                fg={drawerTab() === "tasks" ? theme.text.base : theme.text.muted}
+                attributes={drawerTab() === "tasks" ? TextAttributes.BOLD : TextAttributes.NONE}
+              >
+                {`Tasks (${baton.state.tasks.length})`}
+              </text>
+            </box>
+            <box
+              onMouseUp={() => {
+                setDrawerOpen(true)
+                setDrawerTab("diff")
+                void baton.refreshDiff()
+              }}
+            >
+              <text
+                fg={drawerTab() === "diff" ? theme.text.base : theme.text.muted}
+                attributes={drawerTab() === "diff" ? TextAttributes.BOLD : TextAttributes.NONE}
+              >
+                {`Unified Diff (+${baton.state.diffStats.additions}/-${baton.state.diffStats.deletions})`}
+              </text>
+            </box>
+            <box
+              onMouseUp={() => {
+                setDrawerOpen(true)
+                setDrawerTab("tests")
+              }}
+            >
+              <text
+                fg={drawerTab() === "tests" ? theme.text.base : theme.text.muted}
+                attributes={drawerTab() === "tests" ? TextAttributes.BOLD : TextAttributes.NONE}
+              >
+                {`Tests (${baton.state.testStatus.status})`}
+              </text>
+            </box>
+            <box
+              onMouseUp={() => {
+                setDrawerOpen(true)
+                setDrawerTab("stats")
+                void baton.refreshTelemetry()
+              }}
+            >
+              <text
+                fg={drawerTab() === "stats" ? theme.text.base : theme.text.muted}
+                attributes={drawerTab() === "stats" ? TextAttributes.BOLD : TextAttributes.NONE}
+              >
+                {`${NF.stats} Stats`}
+              </text>
+            </box>
+          </box>
+          <box flexDirection="row" gap={2}>
+            <Show when={baton.isRunning()}>
+              <box onMouseUp={() => void baton.abort()}>
+                <text fg={theme.text.feedback.error.base}>[Abort]</text>
+              </box>
+            </Show>
+            <box onMouseUp={() => setDrawerOpen((open) => !open)}>
+              <text fg={theme.text.faint}>{drawerOpen() ? "[Ctrl+D Hide]" : "[Ctrl+D Show]"}</text>
+            </box>
+          </box>
+        </box>
+
+        <Show when={drawerOpen()}>
+          <scrollbox flexGrow={1} scrollAcceleration={scrollAcceleration()}>
+            <Switch>
+              <Match when={drawerTab() === "tasks"}>
+                <box flexDirection="column" gap={0}>
+                  <Show when={baton.state.error}>
+                    <text fg={theme.text.feedback.error.base}>{`Error: ${baton.state.error}`}</text>
+                  </Show>
+                  <Show
+                    when={baton.state.tasks.length > 0}
+                    fallback={<text fg={theme.text.muted}>No active tasks yet. Submit a goal below to plan and code.</text>}
+                  >
+                    <For each={baton.state.tasks}>
+                      {(task) => (
+                        <text
+                          fg={
+                            task.status === "done"
+                              ? theme.text.feedback.success.base
+                              : task.status === "failed"
+                                ? theme.text.feedback.error.base
+                                : task.status === "in_progress"
+                                  ? theme.text.feedback.warning.base
+                                  : theme.text.base
+                          }
+                        >
+                          {`${taskMarker(task.status)} ${task.id}: ${task.title}`}
+                        </text>
+                      )}
+                    </For>
+                  </Show>
+                  <Show when={baton.state.feedbackHistory.length > 0}>
+                    {(() => {
+                      const latest = baton.state.feedbackHistory[baton.state.feedbackHistory.length - 1]
+                      if (!latest) return null
+                      return (
+                        <text fg={theme.text.feedback.info.base}>
+                          {`Last Review (R${latest.round} · ${latest.decision.toUpperCase()}): ${latest.summary}`}
+                        </text>
+                      )
+                    })()}
+                  </Show>
+                </box>
+              </Match>
+
+              <Match when={drawerTab() === "diff"}>
+                <Show
+                  when={baton.state.diff.trim().length > 0}
+                  fallback={<text fg={theme.text.muted}>Working tree is clean. No unified diff yet.</text>}
+                >
+                  <PatchDiff
+                    diff={baton.state.diff}
+                    hunkFg={theme.diff.text.hunkHeader}
+                    lineNumberBg={theme.background.base}
+                    view="unified"
+                  />
+                </Show>
+              </Match>
+
+              <Match when={drawerTab() === "tests"}>
+                <box flexDirection="column" gap={0}>
+                  <box flexDirection="row" gap={2}>
+                    <text fg={theme.text.base}>
+                      {`Command: ${baton.state.testStatus.command || "(none — run /test <cmd> to configure)"}`}
+                    </text>
+                    <Show when={baton.state.testStatus.command}>
+                      <box onMouseUp={() => void baton.runTestsNow()}>
+                        <text fg={theme.text.feedback.info.base}>[Run Now]</text>
+                      </box>
+                    </Show>
+                  </box>
+                  <Show when={baton.state.testStatus.output.trim().length > 0}>
+                    <text fg={testBadgeColor()}>{baton.state.testStatus.output}</text>
+                  </Show>
+                </box>
+              </Match>
+
+              <Match when={drawerTab() === "stats"}>
+                <box flexDirection="column" gap={0}>
+                  <box flexDirection="row" justifyContent="space-between" alignItems="center">
+                    <text fg={theme.text.base}>
+                      {`${NF.host} ${baton.stats.hostname} · ${NF.folder} ${baton.stats.projectFolder} · ${baton.stats.sessionTotals.turns} steps (${formatTokensCompact(baton.stats.sessionTotals.outputTokens)} out)`}
+                    </text>
+                    <box onMouseUp={() => dialog.replace(() => <DialogBatonStats baton={baton} />)}>
+                      <text fg={theme.text.feedback.info.base}>[Ctrl+G Full Stats]</text>
+                    </box>
+                  </box>
+                  <text fg={theme.text.muted}>
+                    {`Orch ${formatTps(baton.stats.orchestrator.evalTps)}t/s ${renderSparkline(baton.stats.orchestrator.tpsHistory, 8)} (ttft ${formatTtft(baton.stats.orchestrator.ttftMs)}) · Coder ${formatTps(baton.stats.coder.evalTps)}t/s ${renderSparkline(baton.stats.coder.tpsHistory, 8)} (ttft ${formatTtft(baton.stats.coder.ttftMs)})`}
+                  </text>
+                  <Show
+                    when={baton.stats.labRouter.hosts.length > 0}
+                    fallback={<text fg={theme.text.faint}>Lab Router: waiting for health telemetry…</text>}
+                  >
+                    <For each={baton.stats.labRouter.hosts}>
+                      {(host) => (
+                        <text fg={host.online ? theme.text.base : theme.text.faint}>
+                          {`${NF.chip} ${host.name}: ${host.online ? "online" : "offline"} · ${formatTps(host.tps)}t/s · KV ${formatContextKi(host.kvUsedTokens)}/${formatContextKi(host.kvPoolTokens)} · VRAM ${formatBytesGiB(host.gttUsedBytes)}/${formatBytesGiB(host.gttTotalBytes)} (${host.gttUsedPct ?? 0}%)`}
+                        </text>
+                      )}
+                    </For>
+                  </Show>
+                </box>
+              </Match>
+            </Switch>
+          </scrollbox>
+        </Show>
+      </box>
+
+      {/* Optional Permission Prompt from Coder Session */}
+      <Show when={pendingPermission()}>
+        {(request) => <PermissionPrompt request={request()} directory={baton.workingDirectory()} />}
+      </Show>
+
+      {/* Live Slash Command Autocomplete Popup */}
+      <Show when={slashPopupOpen()}>
+        <box
+          flexShrink={0}
+          flexDirection="column"
+          border={["top", "right", "bottom", "left"]}
+          customBorderChars={SplitBorder.customBorderChars}
+          borderColor={theme.text.feedback.info.base}
+          paddingLeft={1}
+          paddingRight={1}
+        >
+          <box flexDirection="row" justifyContent="space-between" alignItems="center">
+            <text fg={theme.text.feedback.info.base} attributes={TextAttributes.BOLD}>
+              Commands
+            </text>
+            <text fg={theme.text.faint}>↑↓ navigate · Tab complete · Enter run · Esc close</text>
+          </box>
+          <For each={slashMatches()}>
+            {(item, index) => {
+              const active = () => index() === slashIndex()
+              return (
+                <box
+                  onMouseUp={() => {
+                    if (!textarea || textarea.isDestroyed) return
+                    if (item.takesArg) {
+                      fillCommand(`/${item.name} `)
+                      return
+                    }
+                    textarea.setText("")
+                    setInputText("")
+                    setSlashDismissed(false)
+                    runSlashCommand(item.name, "")
+                  }}
+                >
+                  <text
+                    fg={active() ? theme.text.base : theme.text.muted}
+                    attributes={active() ? TextAttributes.BOLD : TextAttributes.NONE}
+                    wrapMode="none"
+                  >
+                    {`${active() ? "▸" : "•"} /${item.name.padEnd(11)} ${item.description}`}
+                  </text>
+                </box>
+              )
+            }}
+          </For>
+        </box>
+      </Show>
+
+      {/* Bottom Input Bar */}
+      <box
+        flexShrink={0}
+        minHeight={4}
+        flexDirection="column"
+        border={["top", "right", "bottom", "left"]}
+        customBorderChars={SplitBorder.customBorderChars}
+        borderColor={theme.border.base}
+        marginTop={0}
+        paddingLeft={1}
+        paddingRight={1}
+      >
+        <box flexDirection="row" justifyContent="space-between" alignItems="center">
+          <box flexDirection="row" gap={2}>
+            <box onMouseUp={cycleMode}>
+              <text fg={theme.text.feedback.info.base} attributes={TextAttributes.BOLD}>
+                {`[Tab] ${modeLabel()}`}
+              </text>
+            </box>
+            <box onMouseUp={() => void baton.runReviewNow()}>
+              <text fg={theme.text.muted}>[Ctrl+R Review]</text>
+            </box>
+            <box
+              onMouseUp={() => {
+                setDrawerOpen(true)
+                setDrawerTab("tests")
+                void baton.runTestsNow()
+              }}
+            >
+              <text fg={theme.text.muted}>[Ctrl+T Test]</text>
+            </box>
+          </box>
+          <Show when={dimensions().width >= 105}>
+            <text fg={theme.text.faint}>
+              /subs · /models · /settings · /stats · /import · /skills · /help · /classic
+            </text>
+          </Show>
+        </box>
+
+        <box flexDirection="row" gap={1} alignItems="center">
+          <text fg={theme.text.feedback.info.base} attributes={TextAttributes.BOLD}>
+            ›
+          </text>
+          <textarea
+            flexGrow={1}
+            height={1}
+            wrapMode="none"
+            ref={(val: TextareaRenderable) => {
+              textarea = val
+            }}
+            onContentChange={() => {
+              if (!textarea || textarea.isDestroyed) return
+              setInputText(textarea.plainText)
+              setSlashDismissed(false)
+              setSlashIndex(0)
+            }}
+            onSubmit={() => {
+              setTimeout(() => submit(), 0)
+            }}
+            placeholder={
+              mode() === "handoff"
+                ? "Describe a coding task for Cloud Orchestrator → Local Coder…"
+                : mode() === "orchestrator"
+                  ? "Ask the Cloud Orchestrator directly…"
+                  : "Send an edit instruction directly to the Local Coder…"
+            }
+            placeholderColor={theme.text.muted}
+            textColor={theme.text.formfield.base}
+            focusedTextColor={theme.text.formfield.base}
+            cursorColor={theme.text.base}
+            cursorStyle={cursorStyle()}
+          />
+        </box>
+      </box>
+    </box>
+  )
+}

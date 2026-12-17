@@ -1,0 +1,97 @@
+import { For, onMount } from "solid-js"
+import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
+import { DialogHelp } from "../ui/dialog-help"
+import { Keymap } from "../context/keymap"
+import { useTheme } from "../context/theme"
+import { NF } from "../baton/icons"
+import { BATON_SLASH_COMMANDS, type BatonSlashCategory } from "../baton/commands"
+
+const CATEGORIES: readonly BatonSlashCategory[] = [
+  "Subscriptions & Models",
+  "Relay & Actions",
+  "Workspace & Telemetry",
+  "System",
+]
+
+const HOTKEYS: readonly { key: string; label: string }[] = [
+  { key: "Ctrl+O", label: "Pick Cloud Orchestrator model" },
+  { key: "Ctrl+K", label: "Pick Local Coder model" },
+  { key: "Ctrl+U", label: "Open Subscriptions & signed-in CLIs" },
+  { key: "Ctrl+G", label: "Open Live Telemetry & cluster stats" },
+  { key: "Ctrl+I", label: "Import global skills, plugins & settings" },
+  { key: "Ctrl+D", label: "Toggle shared state drawer" },
+  { key: "Ctrl+R / Ctrl+T", label: "Run Orchestrator review / Run tests" },
+  { key: "Tab", label: "Cycle input mode (or complete /cmd)" },
+]
+
+export function DialogBatonHelp() {
+  const dialog = useDialog()
+  const theme = useTheme().surface("dialog")
+  onMount(() => dialog.setSize("xlarge"))
+
+  Keymap.createLayer(() => ({
+    mode: "modal",
+    commands: [
+      {
+        bind: "o",
+        title: "Open classic keymap help",
+        group: "Help",
+        run: () => dialog.replace(() => <DialogHelp />),
+      },
+      { bind: "return", title: "Close help", group: "Dialog", run: () => dialog.clear() },
+      { bind: "escape", title: "Close help", group: "Dialog", run: () => dialog.clear() },
+    ],
+  }))
+
+  return (
+    <DialogLayout
+      header={<DialogHeader title={`${NF.lightbulb} Baton Harness Quick Reference`} closeLabel="o classic · esc" />}
+      footer={{
+        actions: {
+          secondary: [
+            {
+              title: "classic help",
+              key: "o",
+              onTrigger: () => dialog.replace(() => <DialogHelp />),
+            },
+          ],
+          primary: [{ title: "ok", key: "enter", onTrigger: () => dialog.clear() }],
+        },
+      }}
+    >
+      <scrollbox height={20}>
+        <box flexDirection="column" gap={1}>
+          <For each={CATEGORIES}>
+            {(category) => (
+              <box flexDirection="column" gap={0}>
+                <text fg={theme.text.feedback.info.base}>
+                  <strong>{category}</strong>
+                </text>
+                <For each={BATON_SLASH_COMMANDS.filter((cmd) => cmd.category === category)}>
+                  {(cmd) => (
+                    <text fg={theme.text.base}>
+                      {`• ${cmd.usage.padEnd(22)} ${cmd.description}`}
+                    </text>
+                  )}
+                </For>
+              </box>
+            )}
+          </For>
+
+          <box flexDirection="column" border={["top"]} borderColor={theme.border.base} paddingTop={1} gap={0}>
+            <text fg={theme.text.feedback.success.base}>
+              <strong>{NF.terminal} Hotkeys</strong>
+            </text>
+            <For each={HOTKEYS}>
+              {(item) => (
+                <text fg={theme.text.base}>
+                  {`• ${item.key.padEnd(16)} ${item.label}`}
+                </text>
+              )}
+            </For>
+          </box>
+        </box>
+      </scrollbox>
+    </DialogLayout>
+  )
+}

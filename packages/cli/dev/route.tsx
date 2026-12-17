@@ -10,6 +10,7 @@ export {
   type HomeRoute,
   type SessionRoute,
   type PluginRoute,
+  type BatonRoute,
 } from "../../tui/src/context/route"
 export { ReloadableRouteProvider as RouteProvider }
 
@@ -31,11 +32,13 @@ function RememberRoute() {
         // A route's prompt is a one-shot handoff, not a composer draft.
         const value = structuredClone(unwrap({ ...route.data }))
         host.route =
-          value.type === "home"
-            ? { type: "home", location: value.location }
-            : value.type === "session"
-              ? { type: "session", sessionID: value.sessionID }
-              : value
+          value.type === "baton"
+            ? { type: "baton" }
+            : value.type === "home"
+              ? { type: "home", location: value.location }
+              : value.type === "session"
+                ? { type: "session", sessionID: value.sessionID }
+                : value
       },
     ),
   )

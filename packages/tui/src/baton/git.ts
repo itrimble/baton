@@ -1,0 +1,135 @@
+import type { BatonDiffStats, BatonTestStatus } from "./types"
+
+export type DiffCaptureResult = {
+  diff: string
+  stats: BatonDiffStats
+}
+
+const MAX_TEST_LINES = 200
+const DEFAULT_TEST_TIMEOUT_MS = 120_000
+
+async function runCmd(cwd: string, argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn(argv, {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  return { code, stdout, stderr }
+}
+
+export function computeDiffStats(diff: string): BatonDiffStats {
+  if (!diff.trim()) return { files: 0, additions: 0, deletions: 0 }
+  let files = 0
+  let additions = 0
+  let deletions = 0
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) {
+      files += 1
+    } else if (line.startsWith("+") && !line.startsWith("+++")) {
+      additions += 1
+    } else if (line.startsWith("-") && !line.startsWith("---")) {
+      deletions += 1
+    }
+  }
+  return { files, additions, deletions }
+}
+
+export async function captureWorkingDiff(cwd: string): Promise<DiffCaptureResult> {
+  const hasHead = (await runCmd(cwd, ["git", "rev-parse", "--verify", "HEAD"])).code === 0
+  const tracked = hasHead
+    ? await runCmd(cwd, ["git", "diff", "HEAD", "--no-color"])
+    : await runCmd(cwd, ["git", "diff", "--no-color"])
+
+  const status = await runCmd(cwd, ["git", "status", "--short"])
+  const untrackedLines = status.stdout
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("?? "))
+    .map((line) => line.slice(3).trim())
+    .filter(Boolean)
+
+  let diff = tracked.stdout
+  if (untrackedLines.length > 0) {
+    const sections = await Promise.all(
+      untrackedLines.slice(0, 12).map(async (relPath) => {
+        const result = await runCmd(cwd, ["git", "diff", "--no-index", "--no-color", "/dev/null", relPath])
+        return result.stdout
+      }),
+    )
+    const extra = sections.filter(Boolean).join("\n")
+    if (extra) diff = diff ? `${diff.trimEnd()}\n${extra}` : extra
+  }
+
+  return {
+    diff,
+    stats: computeDiffStats(diff),
+  }
+}
+
+export async function runTestCommand(
+  cwd: string,
+  command: string,
+  signal?: AbortSignal,
+  timeoutMs = DEFAULT_TEST_TIMEOUT_MS,
+): Promise<BatonTestStatus> {
+  const trimmed = command.trim()
+  if (!trimmed) {
+    return { status: "idle", command: "", output: "", updatedAt: Date.now() }
+  }
+
+  const proc = Bun.spawn(["sh", "-lc", trimmed], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    try {
+      proc.kill()
+    } catch {
+      // Process may already have exited.
+    }
+  }, timeoutMs)
+
+  const onAbort = () => {
+    try {
+      proc.kill()
+    } catch {
+      // Process may already have exited.
+    }
+  }
+  signal?.addEventListener("abort", onAbort, { once: true })
+
+  try {
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    const combined = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n")
+    const lines = combined ? combined.split(/\r?\n/) : []
+    const tail = lines.slice(-MAX_TEST_LINES).join("\n")
+    const output = timedOut
+      ? `${tail ? tail + "\n" : ""}[Timed out after ${Math.round(timeoutMs / 1000)}s]`
+      : signal?.aborted
+        ? `${tail ? tail + "\n" : ""}[Aborted]`
+        : tail
+
+    return {
+      status: !timedOut && !signal?.aborted && exitCode === 0 ? "passed" : "failed",
+      command: trimmed,
+      exitCode,
+      output,
+      updatedAt: Date.now(),
+    }
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener("abort", onAbort)
+  }
+}
