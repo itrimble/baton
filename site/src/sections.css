@@ -1,0 +1,69 @@
+@layer components {
+  .band { padding: clamp(72px,8vw,128px) 0; border-top: 1px solid var(--rule) }
+  .pair, .tour { display: grid; align-items: start; grid-template-columns: minmax(0,.83fr) minmax(0,1.17fr); gap: 10% }
+  .pair header p:not(.eyebrow) { margin-top: 23px; max-width: 49ch }
+  .text-link { margin-top: 25px }
+  .tour { grid-template-columns: minmax(0,.65fr) minmax(0,1.35fr); gap: 6%; margin-top: 48px; align-items: center }
+  .chapters button { display: grid; grid-template-columns: 28px 1fr 20px; align-items: center; text-align: left; width:100%; border-top: 1px solid var(--rule); gap: 14px; padding: 23px 0; color: var(--muted) }
+  .chapters button:last-child { border-bottom: 1px solid var(--rule) }
+  .chapters strong { font: 600 clamp(1.05rem,1.5vw,1.36rem)/1.26 var(--display); letter-spacing: -.027em }
+  .chapters span:first-child { font: .82rem var(--mono) }
+  .chapters button[aria-pressed=true] { color: var(--blue); border-top-color: var(--blue) }
+  .chapters button:hover strong,.chapters button[aria-pressed=true] strong { color: var(--ink) }
+  .chapters .explain { grid-column: 2 / -1; color: var(--body); font-size: .95rem; margin-right: 9px }
+  .chapters button:not([aria-pressed=true]) svg { opacity: 0 }
+  .shot figcaption { justify-content: space-between }
+  .shot figcaption a { white-space: nowrap; font-size: .77rem }
+  .shot>a { cursor: zoom-in; display: block }
+  #install,.faq { background: #0c1420 }
+  .practice { margin-top: 48px }
+  .practice img { max-width: 530px; box-shadow: none }
+  .practice>a { cursor: pointer }
+  .practice-commands { border-top: 1px solid var(--rule); margin-top: 24px }
+  .practice-commands summary { font-size: 1rem; padding: 16px 0 }
+  .setup h3 { margin-bottom: 19px }
+  .setup h3:not(:first-child) { border-top: 1px solid var(--rule); margin-top: 36px; padding-top: 30px }
+  .setup p { margin: 15px 0; font-size: .92rem }
+  .setup .fine,.fine { font-size: .8rem; color: var(--muted); margin-top: 15px }
+  .options { display: flex; flex-wrap: wrap; gap: 0 18px; border-bottom: 1px solid var(--rule); margin-bottom: 20px }
+  .options button { color: var(--muted); font: 500 .86rem var(--mono); padding: 6px 4px 14px; border-bottom: 2px solid transparent; min-height: 44px }
+  .options button[aria-pressed=true] { border-color: var(--blue); color: var(--blue) }
+  .options button:hover { color: var(--ink) }
+  .download { font-size: .92rem; gap: 10px; padding: 11px 15px }
+  .commands { background: #070d16; border: 1px solid #2d3b50; position: relative; border-radius: 8px; line-height: 1.8 }
+  .commands pre { padding: 17px 58px 17px 19px; font-size: .85rem; white-space: pre-wrap; color: #d7f0ff }
+  .commands button { position: absolute; right: 7px; top: 7px; display: grid; place-items: center; width: 43px; height: 43px; border-radius: 6px; color: var(--blue) }
+  .commands button:hover { background: var(--surface) }
+  .commands span:not(:empty) { position: absolute; top:-13px; right:7px; background:#1b3d42; color:#d4fff3; padding: 3px 9px; font-size:.8rem; border-radius:4px }
+  .picks { display: grid; gap: 14px; grid-template-columns: repeat(2,minmax(0,1fr)); margin-bottom: 22px }
+  .picks label span { font: 510 .76rem var(--mono); display: block; margin-bottom: 10px; color: var(--blue) }
+  .picks label+label span { color: var(--amber) }
+  .picks select { font-size: .88rem; background: var(--surface); width: 100%; padding: 12px; border-radius: 6px; border: 1px solid #41546c; cursor: pointer }
+  .examples .pair { align-items: center; gap: 7% }
+  blockquote { padding: 2px 0 2px 21px; color: #c4d4e8; margin-top: 24px; border-left: 2px solid #426984; font-size: 1.02rem }
+  #results { background: linear-gradient(110deg,#0a121f,#0a1422) }
+  table { width: 100%; font-variant-numeric: tabular-nums }
+  thead th { font-weight: 490; text-transform: uppercase; font-size: .74rem; color: var(--muted); letter-spacing:.055em; padding: 0 0 18px }
+  th,td { text-align: right; font: .91rem var(--mono) }
+  tr { border-bottom: 1px solid var(--rule) }
+  td { color: var(--body) }
+  th:first-child { text-align: left }
+  tbody th { width:52% }
+  tbody a { padding: 17px 0; font: 570 1rem var(--display); display:flex; align-items: center; gap:10px; width: fit-content }
+  tbody a svg { color: var(--blue); flex-shrink: 0 }
+  .faq details { border-top: 1px solid var(--rule) }
+  .faq details:last-child { border-bottom: 1px solid var(--rule) }
+  summary { display: flex; list-style: none; align-items: center; justify-content: space-between; gap: 25px; padding: 23px 0; font:570 1.1rem/1.38 var(--display); letter-spacing: -.015em }
+  summary::-webkit-details-marker { display: none }
+  summary:after { content: '+'; font:400 1.5rem/1 var(--mono); color: var(--blue) }
+  summary:hover { color: var(--blue) }
+  details[open] summary:after { content:'−' }
+  .faq details p { font-size: .94rem; margin-bottom: 26px; max-width: 64ch }
+  .closing { padding: 72px 0; border-top: 1px solid var(--rule) }
+  .closing .wrap,.closing .wrap>div { display: flex; align-items: center; justify-content: space-between; gap: 25px }
+  .closing h2 { font-size: clamp(2rem,3.2vw,2.9rem) }
+  .closing p { margin-top: 9px }
+  footer { border-top: 1px solid var(--rule) }
+  footer .wrap { min-height:128px; gap: 45px; justify-content: space-between; color: var(--muted); font-size: .8rem }
+  footer .brand { transform: scale(.8); transform-origin: left }
+}

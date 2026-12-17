@@ -1,0 +1,39 @@
+name: Bug report
+description: Report an unexpected result in Baton.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Use a minimal public example. Keep credentials, personal paths and private code out of the report. See SECURITY.md for sensitive issues.
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Which command or URL reproduces it?
+      description: Include the setup steps and a sanitized example.
+    validations:
+      required: true
+  - type: input
+    id: date
+    attributes:
+      label: When did it happen?
+      placeholder: YYYY-MM-DD
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Baton, OS and Python versions
+    validations:
+      required: true
