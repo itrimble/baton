@@ -3,9 +3,10 @@
 import argparse
 from importlib.resources import files
 from pathlib import Path
+import shlex
 import sys
 
-from . import __version__, demo, models, relay, setup, store, terminal
+from . import __version__, demo, models, relay, repository, setup, store, terminal
 from .rules import Refused, require
 
 
@@ -30,6 +31,8 @@ def parser():
     p.add_argument("--version", action="version", version="Baton " + __version__)
     commands = p.add_subparsers(dest="action", metavar="command")
     formats(commands.add_parser("demo", help="try a disposable offline handoff, no API keys"))
+    sample = commands.add_parser("example", help="create a new practice Git repository for your own models")
+    sample.add_argument("directory", type=Path, help="new folder to create, with an existing parent")
     init = commands.add_parser("init", help="choose your director, then your local coder")
     init.add_argument("--provider", choices=models.CLOUDS)
     init.add_argument("--cloud-model", help="cloud model ID or external harness name")
@@ -82,19 +85,40 @@ def mode(root, value=None):
 
 
 def status(root):
-    enabled = mode(root)
-    print(terminal.paint("operator" if enabled else "fail", f"  BATON  /  {'ON' if enabled else 'OFF'}"))
+    root = repository.project(root)
+    if root:
+        enabled = mode(root)
+        print(terminal.paint("operator" if enabled else "fail", f"  BATON  /  {'ON' if enabled else 'OFF'}"))
+    else:
+        print("  BATON  /  Outside a Git project")
     if (store.home() / "config.json").exists():
         profile = store.config()
         print(f"  Director   {profile.director.model}  ({profile.director.provider})")
         print(f"  Local      {profile.worker.model}  ({profile.worker.url})")
     else:
         print("  No profile. Run baton init to connect models.")
+    if not root:
+        return
     names = store.recent(root)
     if names:
         run = store.load(root, names[0])
         print("  Latest     " + run["id"] + "  " + run["phase"])
     print("  Applies only to Baton commands in this repository.")
+
+
+def example(directory):
+    folder = directory.expanduser().absolute()
+    require(not folder.exists() and not folder.is_symlink() and folder.parent.is_dir(),
+            "Choose a new directory under an existing folder. Baton will not replace files.")
+    require(repository.project(folder.parent) is None, "Create the example outside existing Git projects.")
+    folder.mkdir(mode=0o700)
+    demo.seed(folder)
+    command = terminal.executable()
+    print("  Created a practice repository. No model has been called.")
+    print("  cd " + shlex.quote(str(folder.resolve())))
+    print(f'  {command} run "{demo.TASK}" -f progress.py -c check.py --expect "{demo.CRITERIA[0]}"')
+    print("  For cloud API mode, append --share-diff only if you consent to sharing the patch.")
+    print(f"  Inspect with {command} show. After applying, run python3 check.py.")
 
 
 def submit(root, args):
@@ -108,12 +132,14 @@ def submit(root, args):
     else:
         run = store.load(root, args.id)
         require(run["id"] == args.id, "Use the explicit run ID for a revision.")
-    runner = relay.Relay(root, run, share=args.share_diff, check=check,
-                         notify=terminal.event if show_steps else None)
+    live = args.dashboard and sys.stdout.isatty()
+    notify = terminal.refresh if live else terminal.event if show_steps else None
+    runner = relay.Relay(root, run, share=args.share_diff, check=check, notify=notify)
     if show_steps:
         print(terminal.paint("operator", f"\n  BATON ON   {run['id']}   ") + terminal.summary(run), flush=True)
     runner.drive(args.finding if args.action == "revise" else None)
-    terminal.emit(run, args, log=False)
+    if not live:
+        terminal.emit(run, args, log=False)
     return 0 if run["phase"] in ("review", "approved") else 1
 
 
@@ -123,6 +149,8 @@ def dispatch(args):
     if action == "demo":
         run = demo.play()
         terminal.emit(run, args)
+    elif action == "example":
+        example(args.directory)
     elif action == "init":
         setup.initialize(args)
     elif action == "agent":
@@ -140,6 +168,9 @@ def dispatch(args):
             run = store.load(root, name)
             print(terminal.clean(f"{name}   {run['phase']:10}   {run['created'][:16]}Z   {run['task'][:70]}"))
     else:
+        if action in ("on", "off"):
+            root = repository.project(root)
+            require(root is not None, "Open a Git project before changing its Baton mode.")
         with store.owner(root):
             if action in ("on", "off"):
                 mode(root, action == "on")
@@ -149,7 +180,7 @@ def dispatch(args):
             if action in ("approve", "apply"):
                 run = relay.transition(root, args.id, action, args.confirm)
                 terminal.event(run)
-                print("  " + terminal.next_action(run))
+                print("  " + terminal.next_action(run, terminal.executable()))
             else:
                 return submit(root, args)
     return 0

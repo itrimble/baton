@@ -5,6 +5,7 @@ import sys
 
 from . import models, store
 from .rules import Refused, require
+from .terminal import executable
 
 LABELS = {
     "harness": "Existing assistant or manual review   No cloud key required",
@@ -84,7 +85,7 @@ def initialize(args) -> None:
     print(f"\n  Saved   {director.model}  →  {worker.model}")
     if key and not os.environ.get(key):
         print(f"  Set {key} in your shell before a run.")
-    print("  Next    baton doctor\n  Try     baton demo\n")
+    print(f"  Next    {executable()} doctor\n  Try     {executable()} example baton-sample\n")
 
 
 def doctor() -> int:

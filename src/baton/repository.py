@@ -35,9 +35,13 @@ def git(root: Path, *args: str, data: bytes | None = None, check: bool = True) -
     return result.stdout
 
 
+def project(start: Path) -> Path | None:
+    top = git(start, "rev-parse", "--show-toplevel", check=False).decode().removesuffix("\n")
+    return Path(top).resolve() if top else None
+
+
 def head(root: Path) -> str:
-    top = git(root, "rev-parse", "--show-toplevel", check=False).decode().rstrip("\n")
-    require(top and Path(top).resolve() == root, "Start at the root of a trusted Git repository.")
+    require(project(root) == root, "Start at the root of a trusted Git repository.")
     commit = git(root, "rev-parse", "--verify", "HEAD^{commit}", check=False).decode().strip()
     require(re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", commit), "Create a first commit before using Baton.")
     require(not git(root, "status", "--porcelain", "--untracked-files=no"),

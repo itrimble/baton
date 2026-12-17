@@ -2,6 +2,8 @@
 
 import json
 import os
+from pathlib import Path
+import shlex
 import shutil
 import sys
 import textwrap
@@ -33,16 +35,24 @@ def event(run):
     print(paint(role, f"  {role.upper():9}"), clean(entry["detail"]), flush=True)
 
 
-def next_action(run):
+def executable():
+    """Make printed commands runnable even when the user only has a zipapp."""
+    entry = Path(sys.argv[0])
+    if entry.suffix == ".pyz" or entry.name == "try.py":
+        return shlex.join(["python3", "-I", str(entry.resolve())])
+    return "baton"
+
+
+def next_action(run, command="baton"):
     if run.get("demo"):
-        return "Demo complete. Temporary checkout discarded. Try baton init next."
+        return f"Demo complete. Temporary checkout discarded. Try {command} init next."
     name = run["id"]
     if run["phase"] in ("approved", "review"):
         action = "apply" if run["phase"] == "approved" else "approve"
-        return f"baton {action} {name} --confirm {run['seal'][:12]}"
+        return f"{command} {action} {name} --confirm {run['seal'][:12]}"
     if run["phase"] == "applied":
         return "Review with git diff. New files are untracked."
-    return "baton show " + name
+    return command + " show " + name
 
 
 def summary(run):
@@ -87,7 +97,7 @@ def show(run, log=True):
             print("  Static checks only. No project tests requested.")
     if run["phase"] != "applied":
         print("\n  Working tree unchanged.")
-    print("  " + paint("operator", next_action(run)) + "\n")
+    print("  " + paint("operator", next_action(run, executable())) + "\n")
 
 
 def panel(run):
@@ -127,11 +137,21 @@ def panel(run):
         ok = check["ok"]
         row = f"{'PASS' if ok else 'FAIL'}  {check['name']}   {check['detail']}"
         lines.append(paint("pass" if ok else "fail", row[:width]))
+    if run["calls"] and not run.get("demo"):
+        calls = run["calls"]
+        elapsed = sum(call["ms"] for call in calls) / 1000
+        counts = [call[key] for call in calls for key in ("input_tokens", "output_tokens")]
+        tokens = f"  ·  {sum(counts):,} tokens" if all(c is not None for c in counts) else ""
+        lines.append(paint("relay", f"{len(calls)} calls  ·  {elapsed:.2f} s in models{tokens}"[:width]))
     if run["events"]:
         lines.extend(textwrap.wrap(clean(run["events"][-1]["detail"]), width)[:2])
     if run["phase"] not in ACTIVE:
-        lines.extend(textwrap.wrap(next_action(run), width))
+        lines.extend(textwrap.wrap(next_action(run, executable()), width, break_on_hyphens=False))
     return "\n".join(lines)
+
+
+def refresh(run):
+    print("\033[H\033[2J" + panel(run), flush=True)
 
 
 def watch(root, name):

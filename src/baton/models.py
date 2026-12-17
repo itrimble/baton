@@ -31,6 +31,7 @@ LIMIT = 1_500_000
 def endpoint(url: str, local: bool):
     require(isinstance(url, str) and re.fullmatch(r"[a-zA-Z0-9.:\[\]/_-]{1,320}", url),
             "Enter a base URL without credentials, query parameters or fragments.")
+    content(url)
     try:
         parts = urlsplit(url)
         host, port = parts.hostname, parts.port
