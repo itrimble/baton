@@ -25,7 +25,6 @@
   set("director", run.models.director)
   set("worker", run.models.worker)
   set("scope", (run.write.length + run.create.length) + " writable · " + run.context.length + " read-only")
-  set("hint", run.next)
   const items = run.events.map((entry, i) => {
     const link = item(item(by("steps"), "li"), "button", "", "step")
     item(link, "i", "", entry.role)
@@ -64,9 +63,12 @@
   }
   function draw() {
     main.replaceChildren()
+    main.scrollTop = 0
+    main.scrollLeft = 0
     set("stats", "")
     const event = run.events[position]
     const end = position === last
+    set("hint", end ? run.next : "Replaying the recorded handoff. Select the last step for the outcome.")
     const showPatch = run.diff && (end || (event.round === run.round &&
       ["checking", "checked", "reviewing", "review", "approved", "applied"].includes(event.phase)))
     const checked = end || (showPatch && event.phase !== "checking")
@@ -84,6 +86,7 @@
       }
     } else if (tab === "calls") {
       if (run.demo) item(main, "p", "Both model replies are scripted. No inference or billing.")
+      item(main, "h3", "Whole run")
       for (const call of run.calls) {
         item(main, "h3", call.step.toUpperCase() + "   /   " + call.model)
         const stats = run.demo ? "Scripted reply" :
@@ -112,7 +115,7 @@
     by("phase").toggleAttribute("data-bad", ["failed", "rejected", "stopped"].includes(event.phase))
     set("round", (event.round ? "Round " + event.round + " / " + run.limit : "Planning") + "   ·   Times in UTC")
     set("decision", run.demo && end ? "Demo complete. No changes saved." : event.detail)
-    by("copy").disabled = !showPatch
+    by("copy").disabled = !showPatch || tab !== "diff"
     by("prev").disabled = position === 0
     by("next").disabled = end
     items.forEach((item, i) => {

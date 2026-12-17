@@ -12,6 +12,7 @@ def render(data: dict) -> str:
 
     payload = json.dumps(data, ensure_ascii=True, allow_nan=False).replace("<", "\\u003c")
     page = resource("review.html")
-    for key, name in (("STYLE", "review.css"), ("ICON", "mark.svg"), ("SCRIPT", "review.js")):
+    for key, name in (("STYLE", "review.css"), ("ICON", "mark.svg"), ("WORDMARK", "wordmark.svg"),
+                      ("SCRIPT", "review.js")):
         page = page.replace("%%" + key + "%%", resource(name))
     return page.replace("%%DATA%%", payload)

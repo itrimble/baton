@@ -176,7 +176,8 @@ class Relay:
                     if decision == "review":
                         self.record("review", "director", "Ready for review in your harness.")
                     else:
-                        self.record("approved", "director", "Review passed. Waiting for you to apply.")
+                        self.record("approved", "director", "Scripted review passed. No changes saved."
+                                    if r.get("demo") else "Review passed. Waiting for you to apply.")
                     return
                 self.record("stopped" if decision == "stop" else "revision",
                             "relay" if notes else "director",

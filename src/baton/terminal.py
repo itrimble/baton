@@ -113,10 +113,12 @@ def panel(run):
     else:
         local.extend(("bright", name) for name in run["candidate"])
         local.append(("relay", "Waiting for a validated patch…"))
+    budget = 5 if small else max(3, height - 12)
+    handoff = handoff[:1] + handoff[-(budget - 1):] if len(handoff) > budget else handoff
     if small:
-        lines.extend(paint(role, text[:width]) for role, text in handoff[-5:] + local[:7])
+        lines.extend(paint(role, text[:width]) for role, text in handoff + local[:7])
     else:
-        for i in range(min(max(len(handoff), len(local)), max(3, height - 12))):
+        for i in range(min(max(len(handoff), len(local)), budget)):
             a, x = handoff[i] if i < len(handoff) else ("relay", "")
             b, y = local[i] if i < len(local) else ("relay", "")
             lines.append(paint(a, x[:split].ljust(split)) + paint("relay", "  │ ") + paint(b, y[:right]))
