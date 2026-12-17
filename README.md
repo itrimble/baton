@@ -1,116 +1,105 @@
 <p align="center">
-  <a href="https://opencode.ai">
-    <picture>
-      <source srcset=".github/assets/logo-ornate-dark.svg" media="(prefers-color-scheme: dark)">
-      <source srcset=".github/assets/logo-ornate-light.svg" media="(prefers-color-scheme: light)">
-      <img src=".github/assets/logo-ornate-light.svg" alt="OpenCode logo">
-    </picture>
-  </a>
+  <img src="docs/brand/wordmark.svg" alt="Baton" width="320">
 </p>
-<p align="center">The open source AI coding agent.</p>
+
+<h3 align="center">Cloud AI directs. Local AI codes.</h3>
+
 <p align="center">
-  <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
-  <a href="https://www.npmjs.com/package/@opencode/cli"><img alt="npm" src="https://img.shields.io/npm/v/@opencode/cli?style=flat-square" /></a>
-  <a href="https://github.com/anomalyco/opencode/actions/workflows/release.yml"><img alt="Build status" src="https://img.shields.io/github/actions/workflow/status/anomalyco/opencode/release.yml?style=flat-square&branch=dev" /></a>
+  A dual-pane coding harness built on OpenCode: let your cloud assistant plan and review while your local GPU writes the edits, runs tests, and streams live hardware telemetry.
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> |
-  <a href="README.zh.md">简体中文</a> |
-  <a href="README.zht.md">繁體中文</a> |
-  <a href="README.ko.md">한국어</a> |
-  <a href="README.de.md">Deutsch</a> |
-  <a href="README.es.md">Español</a> |
-  <a href="README.fr.md">Français</a> |
-  <a href="README.it.md">Italiano</a> |
-  <a href="README.da.md">Dansk</a> |
-  <a href="README.ja.md">日本語</a> |
-  <a href="README.pl.md">Polski</a> |
-  <a href="README.ru.md">Русский</a> |
-  <a href="README.bs.md">Bosanski</a> |
-  <a href="README.ar.md">العربية</a> |
-  <a href="README.no.md">Norsk</a> |
-  <a href="README.br.md">Português (Brasil)</a> |
-  <a href="README.th.md">ไทย</a> |
-  <a href="README.tr.md">Türkçe</a> |
-  <a href="README.uk.md">Українська</a> |
-  <a href="README.bn.md">বাংলা</a> |
-  <a href="README.gr.md">Ελληνικά</a> |
-  <a href="README.vi.md">Tiếng Việt</a>
+  <a href="https://itrimble.github.io/baton/">Website & Interactive Showcase</a> ·
+  <a href="docs/media/baton-showcase-30s.mp4">30s Showcase Video (w/ Swing Jazz Soundtrack & SFX)</a> ·
+  <a href="docs/PRODUCT.md">Product Spec</a> ·
+  <a href="docs/architecture.md">Architecture</a>
 </p>
 
-[![OpenCode Terminal UI](services/site/public/v1/docs/assets/lander/screenshot.png)](https://opencode.ai)
+---
+
+### Animated Walkthrough
+
+> **Full 30-second video with upbeat swing jazz soundtrack & tactile SFX:** [Download / Play `docs/media/baton-showcase-30s.mp4`](docs/media/baton-showcase-30s.mp4) (or play unmuted directly on the [Baton Pages site](https://itrimble.github.io/baton/#tui-showcase)).
+
+<p align="center">
+  <img src="docs/media/baton-explainer.gif" alt="Baton 30-second animated explainer showing the 4-stage pipeline, split-screen subscriptions, baton relay pan, and live slash command + cluster telemetry zoom" width="800">
+</p>
 
 ---
 
-### Installation
+### How Baton Works
 
-```bash
-# YOLO
-curl -fsSL https://opencode.ai/v2/install | bash
-
-# Package managers
-npm i -g @opencode/cli@latest      # or bun/pnpm/yarn
-brew install anomalyco/tap/opencode-v2 # macOS and Linux (recommended, always up to date)
-brew install opencode              # macOS and Linux (official brew formula, updated less)
-sudo pacman -S opencode            # Arch Linux (Stable)
-paru -S opencode-beta              # Arch Linux (Latest from AUR)
-mise use -g opencode               # Any OS
-nix run github:anomalyco/opencode  # Nix
+```text
+  [ 1 PLAN ]  ───▶  [ 2 CODE ]  ───▶  [ 3 TEST ]  ───▶  [ 4 REVIEW ]
+   Cloud AI          Local GPU         Test Command        Verdict Gate
+  (Read-Only)      (Edits Files)     (Auto-Verified)     (Approve / Loop)
 ```
 
-> [!TIP]
-> Remove versions older than 0.1.x before installing.
-
-### Desktop App (BETA)
-
-OpenCode is also available as a desktop application. Download it from [opencode.ai/download](https://opencode.ai/download).
-
-| Platform              | Download                           |
-| --------------------- | ---------------------------------- |
-| macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg`   |
-| macOS (Intel)         | `opencode-desktop-mac-x64.dmg`     |
-| Windows               | `opencode-desktop-win-x64.exe`     |
-| Linux                 | `.deb`, `.rpm`, or `.AppImage`     |
-
-```bash
-# macOS (Homebrew)
-brew install --cask opencode-desktop
-```
-
-To build OpenCode (Rune) from source or try `dev` desktop builds, see [`packages/desktop`](./packages/desktop).
-
-#### Installation Directory
-
-The install script installs OpenCode to `$HOME/.opencode/bin`.
-
-### Agents
-
-OpenCode includes two built-in agents you can switch between with the `Tab` key.
-
-- **build** - Default, full-access agent for development work
-- **plan** - Read-only agent for analysis and code exploration
-  - Denies file edits by default
-  - Asks permission before running bash commands
-  - Ideal for exploring unfamiliar codebases or planning changes
-
-Also included is a **general** subagent for complex searches and multistep tasks.
-This is used internally and can be invoked using `@general` in messages.
-
-Learn more about [agents](https://opencode.ai/docs/agents).
-
-### Documentation
-
-For more info on how to configure OpenCode, [**head over to our docs**](https://opencode.ai/docs).
-
-### Contributing
-
-If you're interested in contributing to OpenCode, please read our [contributing docs](./CONTRIBUTING.md) before submitting a pull request.
-
-### Building on OpenCode
-
-If you are working on a project that's related to OpenCode and is using "opencode" as part of its name, for example "opencode-dashboard" or "opencode-mobile", please add a note to your README to clarify that it is not built by the OpenCode team and is not affiliated with us in any way.
+1. **Plan (Read-Only):** Your **Cloud Orchestrator** (`cli/claude`, `cli/codex`, `cli/mcode`, or any connected OAuth/API model) breaks your goal into reviewable tasks without writing files.
+2. **Code (Private Local Edits):** Baton hands the task list to your **Local Coder** (e.g., `lab/halogen-qwen4-35b-a3b` on Strix Halo with 384k context) to edit files and run tools locally.
+3. **Test:** Baton runs your configured test command (e.g. `cargo test`) and captures the full working-tree `git diff`.
+4. **Review:** The Orchestrator inspects the diff and test output, issuing a structured `approve`, `revise`, or `stop` verdict until every task passes.
 
 ---
 
-**Join our community** [Discord](https://discord.gg/opencode) | [X.com](https://x.com/opencode)
+### Inside the Baton TUI
+
+#### Live Handoff in Action — Building "Santa Raider" (Three.js 60fps)
+
+Prompted inside a fresh workspace with:
+
+> *"Create a Tomb Raider remake in Three Js with controller support and replace Tomb Raider with Santa Claus, in this quest santa has to defeat the demons of hell to capture the pieces to rebuild his sleigh and find the reindeers , make it 60 fps,"*
+
+![Baton Live Dual-Pane Handoff Building Santa Raider in Three.js](docs/media/tui-live-run.png)
+
+*Cloud Orchestrator (`cli/mcode`) hands off a 6-task implementation plan to Local Coder (`lab/halogen-qwen4-35b-a3b` on `strix1`), which begins scaffolding `three@0.187.0` + Vite tools at `107 t/s` (`964ms` TTFT, `384k` context, `37.2G/116G` VRAM).*
+
+| Dual-Pane Baton Workspace | Live `/` Slash Command Autocomplete |
+| :---: | :---: |
+| ![Baton Dual-Pane Workspace](docs/media/tui-workspace.png) | ![Live Slash Autocomplete Popup](docs/media/tui-slash.png) |
+| **Animated `BATON PIPELINE`**, side-by-side Orchestrator & Coder panes, shared Tasks/Diff/Tests/Stats drawer, and live telemetry strip. | Type `/` to populate bulleted commands with instant prefix filtering and one-line explainers (`Tab` completes, `Enter` runs). |
+
+| Subscriptions & Signed-In CLIs (`/subs`) | Live Cluster Telemetry (`/stats`) |
+| :---: | :---: |
+| ![Baton Subscriptions Dialog](docs/media/tui-subs.png) | ![Baton Live Telemetry Stats](docs/media/tui-stats.png) |
+| Use ready CLI subscriptions (`Claude Code Pro/Max`, `OpenAI Codex`, `MiniMax Code`) or native OAuth (`ChatGPT Plus/Pro`, `Google AI`, `GitHub Copilot`). | Real-time `eval t/s` sparklines, prefill speed, TTFT, binary KV pool (`0/512k`), model context (`384k`), quantization (`GGUF`/`SUB`/`API`), and GPU VRAM. |
+
+| Global Skills & Settings Importer (`/import`) | Classic Home & Animated Startup |
+| :---: | :---: |
+| ![Baton Global Skills Importer](docs/media/tui-import.png) | ![Baton Classic Home Pipeline](docs/media/tui-home.png) |
+| Symlink existing skills from `~/.agents`, `~/.claude`, `~/.gemini`, `~/.minimax`, and `~/.config/opencode` plus non-secret harness defaults. | Wide 124-column startup composer framed under the animated `PLAN → CODE → TEST → REVIEW` relay bar. |
+
+---
+
+### Quick Start
+
+Launch the standalone Baton TUI against any repository:
+
+```bash
+./scripts/baton.sh /path/to/your/project
+```
+
+Optional environment overrides:
+
+```bash
+BATON_ORCHESTRATOR="cli/mcode" \
+BATON_CODER="lab/halogen-qwen4-35b-a3b" \
+BATON_TEST_CMD="cargo test --manifest-path app/Cargo.toml" \
+  ./scripts/baton.sh /path/to/your/project
+```
+
+### Slash Commands & Shortcuts
+
+- **`/subs`** (`Ctrl+U`) — Connect signed-in subscription CLIs (`cli/claude`, `cli/codex`, `cli/mcode`, `cli/gemini`) or native OAuth accounts
+- **`/models`** (`Ctrl+O` / `Ctrl+K`) — Pick Orchestrator or Coder models with Nerd Font provider icons and quantization tags
+- **`/orch <msg>`** / **`/coder <msg>`** — Send direct single-pane prompts without triggering a full handoff loop (`Tab` cycles composer mode)
+- **`/stats`** (`Ctrl+G`) — Inspect live eval/prefill `t/s`, TTFT, KV pool, model context, and Strix cluster VRAM
+- **`/import`** (`Ctrl+I`) — Import global skills, plugins, and non-secret harness configs
+- **`/help`** · **`/settings`** · **`/themes`** · **`/mcp`** · **`/diff`** · **`/test`** · **`/classic`**
+
+---
+
+### Branches & History
+
+- **`baton-tui` / `main`** — OpenCode-based dual-pane Baton harness, docs, screenshots, and web showcase (`MIT` license).
+- **`archive/python-cli`** — Legacy zero-dependency Python CLI prototype preserved intact.
