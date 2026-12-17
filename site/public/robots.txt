@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://itrimble.github.io/baton/sitemap.xml

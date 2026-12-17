@@ -1,0 +1,19 @@
+{
+  "name": "Baton",
+  "tagline": "Cloud AI directs. Local AI codes.",
+  "metaTitle": "Baton · Open-source AI coding harness for macOS and Linux",
+  "description": "Choose a cloud AI to plan and review, put a local model in charge of code, then inspect the exact patch before it lands. Free, MIT licensed and built for Git.",
+  "shortDescription": "A cloud director and a local coder for your Git projects.",
+  "category": "DeveloperApplication",
+  "platform": "macOS, Linux",
+  "siteUrl": "https://itrimble.github.io/baton/",
+  "price": "0",
+  "currency": "USD",
+  "priceLabel": "Free",
+  "company": "Remnant Security",
+  "companyUrl": "https://remnantsecurity.com/",
+  "guideHref": "https://github.com/itrimble/baton#readme",
+  "status": "available",
+  "schemaType": "SoftwareApplication",
+  "accent": "sky"
+}
