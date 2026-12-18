@@ -1,0 +1,23 @@
+[Unit]
+Description=llama-server Local Coder Engine for Baton
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=llm
+Group=llm
+WorkingDirectory=/opt/baton-cluster
+Environment="MODEL_PATH=/models/qwen-coder.gguf"
+Environment="HOST=127.0.0.1"
+Environment="PORT=8080"
+Environment="CTX_SIZE=393216"
+ExecStart=/opt/baton-cluster/llama-server-384k.sh
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
