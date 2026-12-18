@@ -1,4 +1,4 @@
-import { createEffect, createMemo, onCleanup, untrack } from "solid-js"
+import { createEffect, createMemo, onCleanup, untrack, useContext } from "solid-js"
 import { createStore } from "solid-js/store"
 import path from "path"
 import type { SessionMessageInfo } from "@opencode/client"
@@ -12,13 +12,14 @@ import { useEvent } from "./event"
 import { useDialog } from "../ui/dialog"
 import { useToast } from "../ui/toast"
 import { DialogBatonModel } from "../component/dialog-baton-model"
-import { captureWorkingDiff, runTestCommand } from "../baton/git"
+import { captureWorkingDiff, revertTrackedWorkingDiff, runTestCommand } from "../baton/git"
 import { BatonHandoffController, type HandoffDriver, type HandoffRole } from "../baton/handoff"
 import { getCliHarnessId, isCliHarnessModel, runCliHarnessExec } from "../baton/subscriptions"
 import {
   createInitialLiveStats,
   inferQuantization,
   pollLabRouterHealth,
+  probeLocalEngines,
   selectActiveHost,
   type BatonLiveStats,
 } from "../baton/telemetry"
@@ -119,7 +120,7 @@ function extractAssistantText(messages: readonly SessionMessageInfo[], sinceInde
   return lastAssistant ? collect([lastAssistant]) : ""
 }
 
-export const { use: useBaton, provider: BatonProvider } = createSimpleContext({
+export const { use: useBaton, provider: BatonProvider, context: BatonRawContext } = createSimpleContext({
   name: "Baton",
   init: () => {
     const client = useClient()
@@ -238,13 +239,17 @@ export const { use: useBaton, provider: BatonProvider } = createSimpleContext({
     })
 
     async function refreshTelemetry() {
-      const snapshot = await pollLabRouterHealth()
+      const labSnapshot = await pollLabRouterHealth()
+      const snapshot = labSnapshot.reachable ? labSnapshot : await probeLocalEngines()
       setStats("labRouter", snapshot)
       const coder = untrack(() => state.coderModel)
       if (!coder) return
       const active = selectActiveHost(snapshot, coder.modelID)
       if (active.model?.quant) {
         setStats("coder", "quant", active.model.quant)
+      }
+      if (active.host?.tps && untrack(() => stats.coder.evalTps) === undefined) {
+        setStats("coder", "evalTps", active.host.tps)
       }
     }
 
@@ -823,6 +828,20 @@ export const { use: useBaton, provider: BatonProvider } = createSimpleContext({
       async refreshDiff() {
         await controller.refreshDiff().catch(toast.error)
       },
+      async revertDiff() {
+        const result = await revertTrackedWorkingDiff(workingDirectory())
+        await controller.refreshDiff().catch(() => {})
+        if (result.reverted) {
+          toast.show({ variant: "info", message: result.message })
+          return true
+        }
+        toast.show({ variant: "warning", message: result.message })
+        return false
+      },
+      acceptReview() {
+        setState("phase", "done")
+        toast.show({ variant: "success", message: "Accepted current changes" })
+      },
       async abort() {
         await controller.abort()
         toast.show({ variant: "info", message: "Baton handoff aborted" })
@@ -830,5 +849,9 @@ export const { use: useBaton, provider: BatonProvider } = createSimpleContext({
     }
   },
 })
+
+export function useBatonOptional() {
+  return useContext(BatonRawContext)
+}
 
 export type BatonContext = ReturnType<typeof useBaton>

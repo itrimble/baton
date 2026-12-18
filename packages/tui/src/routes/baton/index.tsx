@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js"
 import { TextAttributes, type TextareaRenderable } from "@opentui/core"
-import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client"
+import type { SessionMessageInfo } from "@opencode/client"
 import { useBaton } from "../../context/baton"
 import { useData } from "../../context/data"
 import { useLocation } from "../../context/location"
@@ -33,6 +33,14 @@ import type { BatonCliMessage, BatonTask, ModelSelection } from "../../baton/typ
 import { cliHarnessDisplayName, isCliHarnessModel } from "../../baton/subscriptions"
 import { filterSlashCommands, resolveSlashCommand } from "../../baton/commands"
 import {
+  computeComposerHeight,
+  computeSplitGrow,
+  formatAssistantDisplay,
+  formatToolSummary,
+  type SplitBias,
+  type ZoomTarget,
+} from "../../baton/format"
+import {
   NF,
   RELAY_DOTS,
   batonPassBanner,
@@ -52,30 +60,79 @@ import {
 type InputMode = "handoff" | "orchestrator" | "coder"
 type DrawerTab = "tasks" | "diff" | "tests" | "stats"
 
-function formatModel(model: ModelSelection | null): string {
+function formatModel(model: ModelSelection | null, maxLen = 36): string {
   if (!model) return "unassigned"
-  return `${model.providerID}/${model.modelID}`
+  const full = `${model.providerID}/${model.modelID}`
+  if (full.length <= maxLen) return full
+  return `${full.slice(0, Math.max(8, maxLen - 1))}…`
 }
 
-function summarizeTool(part: SessionMessageAssistantTool): { badge: string; detail: string; failed: boolean } {
-  const state = part.state
-  if (state.status === "streaming") return { badge: "...", detail: part.name, failed: false }
-  if (state.status === "running") return { badge: "RUN", detail: part.name, failed: false }
-  if (state.status === "error") {
-    return { badge: "ERR", detail: `${part.name}: ${state.error.message}`, failed: true }
+function BatonAssistantBlock(props: {
+  text: string
+  orchestratorAccent: () => ReturnType<typeof useTheme>["text"]["base"]
+}) {
+  const theme = useTheme()
+  const parsed = createMemo(() => formatAssistantDisplay(props.text))
+  const verdictColor = () => {
+    const decision = parsed().verdictCard?.decision
+    if (decision === "approve") return theme.text.feedback.success.base
+    if (decision === "stop") return theme.text.feedback.error.base
+    return theme.text.feedback.warning.base
   }
-  const target =
-    typeof state.input.filePath === "string"
-      ? state.input.filePath
-      : typeof state.input.path === "string"
-        ? state.input.path
-        : typeof state.input.command === "string"
-          ? state.input.command
-          : typeof state.input.pattern === "string"
-            ? state.input.pattern
-            : ""
-  const suffix = target ? ` — ${target.slice(0, 60)}` : ""
-  return { badge: "OK", detail: `${part.name}${suffix}`, failed: false }
+
+  return (
+    <box flexDirection="column" gap={0}>
+      <Show when={parsed().body.length > 0}>
+        <text fg={theme.text.base}>{parsed().body}</text>
+      </Show>
+      <Show when={parsed().pendingBlock === "tasks"}>
+        <text fg={theme.text.muted}>{`${NF.skill} Updating task plan…`}</text>
+      </Show>
+      <Show when={parsed().pendingBlock === "verdict"}>
+        <text fg={theme.text.muted}>{`${NF.spark} Formatting verdict…`}</text>
+      </Show>
+      <Show when={parsed().tasksCard}>
+        {(tasks) => (
+          <box
+            border={["left"]}
+            customBorderChars={SplitBorder.customBorderChars}
+            borderColor={props.orchestratorAccent()}
+            paddingLeft={1}
+            marginTop={0}
+            flexDirection="column"
+          >
+            <text fg={props.orchestratorAccent()} attributes={TextAttributes.BOLD}>
+              {`${NF.skill} Plan Tasks (${tasks().length})`}
+            </text>
+            <For each={tasks()}>
+              {(task) => (
+                <text fg={theme.text.muted}>{`${taskMarker(task.status)} ${task.id}: ${task.title}`}</text>
+              )}
+            </For>
+          </box>
+        )}
+      </Show>
+      <Show when={parsed().verdictCard}>
+        {(verdict) => (
+          <box
+            border={["left"]}
+            customBorderChars={SplitBorder.customBorderChars}
+            borderColor={verdictColor()}
+            paddingLeft={1}
+            marginTop={0}
+            flexDirection="column"
+          >
+            <text fg={verdictColor()} attributes={TextAttributes.BOLD}>
+              {`${NF.spark} Verdict: ${verdict().decision.toUpperCase()} — ${verdict().summary}`}
+            </text>
+            <Show when={verdict().feedback.length > 0}>
+              <text fg={theme.text.muted}>{verdict().feedback}</text>
+            </Show>
+          </box>
+        )}
+      </Show>
+    </box>
+  )
 }
 
 function MessageFeed(props: {
@@ -83,6 +140,10 @@ function MessageFeed(props: {
   emptyTitle: string
   emptyHint: string
   accentColor: () => ReturnType<typeof useTheme>["text"]["base"]
+  orchestratorAccent: () => ReturnType<typeof useTheme>["text"]["base"]
+  showThinking: () => boolean
+  onToggleThinking: () => void
+  onOpenDiff: () => void
 }) {
   const data = useData()
   const theme = useTheme()
@@ -142,21 +203,50 @@ function MessageFeed(props: {
                       {(part) => (
                         <Switch>
                           <Match when={part.type === "reasoning" && part.text.trim().length > 0}>
-                            <text fg={theme.text.faint}>
-                              {`[thinking] ${part.type === "reasoning" ? part.text.slice(0, 240) : ""}`}
-                            </text>
+                            <box onMouseUp={props.onToggleThinking}>
+                              <Show
+                                when={props.showThinking()}
+                                fallback={
+                                  <text fg={theme.text.faint}>
+                                    {part.type === "reasoning"
+                                      ? `▸ Thinking (${part.text.split("\n").length}L · ${part.text.length}c · Ctrl+E)`
+                                      : ""}
+                                  </text>
+                                }
+                              >
+                                <text fg={theme.text.faint}>
+                                  {part.type === "reasoning" ? `▾ Thinking:\n${part.text}` : ""}
+                                </text>
+                              </Show>
+                            </box>
                           </Match>
                           <Match when={part.type === "text" && part.text.trim().length > 0}>
-                            <text fg={theme.text.base}>{part.type === "text" ? part.text : ""}</text>
+                            <BatonAssistantBlock
+                              text={part.type === "text" ? part.text : ""}
+                              orchestratorAccent={props.orchestratorAccent}
+                            />
                           </Match>
                           <Match when={part.type === "tool"}>
                             {(() => {
                               if (part.type !== "tool") return null
-                              const info = summarizeTool(part)
+                              const info = formatToolSummary(part)
+                              const fg = () => {
+                                if (info.status === "error") return theme.text.feedback.error.base
+                                if (info.isFileEdit) return theme.text.action.primary.base
+                                return theme.text.muted
+                              }
+                              const suffix = () => {
+                                const parts: string[] = []
+                                if (info.target) parts.push(info.target)
+                                if (info.durationLabel) parts.push(`(${info.durationLabel})`)
+                                if (info.status === "running") parts.push("…")
+                                if (info.status === "error") parts.push("[ERR]")
+                                return parts.length > 0 ? ` ${parts.join(" ")}` : ""
+                              }
                               return (
-                                <text fg={info.failed ? theme.text.feedback.error.base : theme.text.muted}>
-                                  {`  [${info.badge}] ${info.detail}`}
-                                </text>
+                                <box onMouseUp={() => (info.isFileEdit ? props.onOpenDiff() : undefined)}>
+                                  <text fg={fg()}>{`  ${info.icon} ${info.label}${suffix()}`}</text>
+                                </box>
                               )
                             })()}
                           </Match>
@@ -191,6 +281,7 @@ function CliMessageFeed(props: {
   emptyTitle: string
   emptyHint: string
   accentColor: () => ReturnType<typeof useTheme>["text"]["base"]
+  orchestratorAccent: () => ReturnType<typeof useTheme>["text"]["base"]
 }) {
   const theme = useTheme()
   const config = useConfig().data
@@ -243,7 +334,7 @@ function CliMessageFeed(props: {
                 <Match when={msg.role === "assistant"}>
                   <box flexDirection="column" gap={0}>
                     <Show when={msg.text.trim().length > 0}>
-                      <text fg={theme.text.base}>{msg.text}</text>
+                      <BatonAssistantBlock text={msg.text} orchestratorAccent={props.orchestratorAccent} />
                     </Show>
                     <Show when={msg.streaming && msg.text.trim().length === 0}>
                       <text fg={theme.text.muted}>Running mcode exec…</text>
@@ -290,6 +381,12 @@ export function BatonWorkspace() {
   const [mode, setMode] = createSignal<InputMode>("handoff")
   const [drawerOpen, setDrawerOpen] = createSignal(dimensions().height >= 26)
   const [drawerTab, setDrawerTab] = createSignal<DrawerTab>("tasks")
+  const [showThinking, setShowThinking] = createSignal(false)
+  const [zoomTarget, setZoomTarget] = createSignal<ZoomTarget>("none")
+  const [splitBias, setSplitBias] = createSignal<SplitBias>("balanced")
+  const [promptHistory, setPromptHistory] = createSignal<string[]>([])
+  const [historyIndex, setHistoryIndex] = createSignal(-1)
+  const [historyDraft, setHistoryDraft] = createSignal("")
   const [animTick, setAnimTick] = createSignal(0)
   const [nowMs, setNowMs] = createSignal(Date.now())
   const [inputText, setInputText] = createSignal("")
@@ -298,7 +395,42 @@ export function BatonWorkspace() {
   let textarea: TextareaRenderable | undefined
 
   const wide = createMemo(() => dimensions().width >= 100)
+  const compactHeader = createMemo(() => dimensions().width < 118)
+  const composerHeight = createMemo(() => computeComposerHeight(inputText(), Math.max(24, dimensions().width - 8)))
+  const splitGrow = createMemo(() => computeSplitGrow(splitBias()))
+  const orchestratorAccent = () => theme.categorical[0][500]
+  const coderAccent = () => (theme.categorical[1] ?? theme.categorical[0])[500]
   const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
+
+  function openDiffDrawer() {
+    setDrawerOpen(true)
+    setDrawerTab("diff")
+    void baton.refreshDiff()
+  }
+
+  function applyZoom(target: ZoomTarget) {
+    setZoomTarget(target)
+    if (target === "diff") {
+      setDrawerOpen(true)
+      setDrawerTab("diff")
+      void baton.refreshDiff()
+    }
+  }
+
+  function cycleZoom() {
+    const order: ZoomTarget[] = ["none", "orchestrator", "coder", "diff"]
+    const next = order[(order.indexOf(zoomTarget()) + 1) % order.length] ?? "none"
+    applyZoom(next)
+  }
+
+  function stepSplit(direction: "left" | "right") {
+    const current = splitBias()
+    if (direction === "left") {
+      setSplitBias(current === "coder" ? "balanced" : "orchestrator")
+      return
+    }
+    setSplitBias(current === "orchestrator" ? "balanced" : "coder")
+  }
 
   const useCliOrchestrator = createMemo(() => isCliHarnessModel(baton.state.orchestratorModel))
   const useCliCoder = createMemo(() => isCliHarnessModel(baton.state.coderModel))
@@ -538,6 +670,61 @@ export function BatonWorkspace() {
       case "stop":
         void baton.abort()
         return
+      case "zoom": {
+        const lower = arg.toLowerCase()
+        if (!lower) {
+          cycleZoom()
+          return
+        }
+        if (lower === "orch" || lower === "orchestrator") {
+          applyZoom("orchestrator")
+          return
+        }
+        if (lower === "coder" || lower === "local") {
+          applyZoom("coder")
+          return
+        }
+        if (lower === "diff") {
+          applyZoom("diff")
+          return
+        }
+        if (lower === "none" || lower === "reset" || lower === "off") {
+          applyZoom("none")
+          return
+        }
+        toast.show({ variant: "warning", message: "Usage: /zoom [orch|coder|diff|reset]" })
+        return
+      }
+      case "split": {
+        const lower = arg.toLowerCase()
+        if (!lower || lower === "even" || lower === "balanced" || lower === "reset") {
+          setSplitBias("balanced")
+          return
+        }
+        if (lower === "orch" || lower === "orchestrator") {
+          setSplitBias("orchestrator")
+          return
+        }
+        if (lower === "coder" || lower === "local") {
+          setSplitBias("coder")
+          return
+        }
+        toast.show({ variant: "warning", message: "Usage: /split [orch|coder|even]" })
+        return
+      }
+      case "thinking":
+      case "think":
+      case "reasoning":
+        setShowThinking((prev) => !prev)
+        return
+      case "keep":
+      case "accept":
+      case "approve":
+        baton.acceptReview()
+        return
+      case "revert":
+        void baton.revertDiff()
+        return
       case "reset":
       case "clear":
         baton.resetWorkspace()
@@ -560,6 +747,12 @@ export function BatonWorkspace() {
     if (!textarea || textarea.isDestroyed) return
     const raw = textarea.plainText.trim()
     if (!raw) return
+    setPromptHistory((prev) => {
+      if (prev[prev.length - 1] === raw) return prev
+      return [...prev.slice(-49), raw]
+    })
+    setHistoryIndex(-1)
+    setHistoryDraft("")
     textarea.setText("")
     setInputText("")
     setSlashDismissed(false)
@@ -738,6 +931,95 @@ export function BatonWorkspace() {
         group: "Baton",
         run: () => dialog.replace(() => <DialogBatonSubscriptions baton={baton} />),
       },
+      {
+        id: "baton.toggle.thinking",
+        bind: "ctrl+e",
+        title: "Toggle reasoning visibility",
+        group: "Baton",
+        run: () => setShowThinking((prev) => !prev),
+      },
+      {
+        id: "baton.cycle.zoom",
+        bind: "ctrl+z",
+        title: "Cycle pane zoom",
+        group: "Baton",
+        run: cycleZoom,
+      },
+      {
+        id: "baton.split.orchestrator",
+        bind: "ctrl+[",
+        title: "Expand Orchestrator split",
+        group: "Baton",
+        run: () => stepSplit("left"),
+      },
+      {
+        id: "baton.split.coder",
+        bind: "ctrl+]",
+        title: "Expand Coder split",
+        group: "Baton",
+        run: () => stepSplit("right"),
+      },
+    ],
+  }))
+
+  Keymap.createLayer(() => ({
+    mode: "base",
+    enabled: () =>
+      !slashPopupOpen() &&
+      !inputText().includes("\n") &&
+      promptHistory().length > 0 &&
+      dialog.stack.length === 0 &&
+      !pendingPermission(),
+    priority: 5,
+    commands: [
+      {
+        id: "baton.history.prev",
+        bind: "up",
+        title: "Previous prompt",
+        group: "Baton",
+        run: () => {
+          const hist = promptHistory()
+          if (hist.length === 0 || !textarea || textarea.isDestroyed) return
+          const cur = historyIndex()
+          if (cur === -1) {
+            setHistoryDraft(textarea.plainText)
+          }
+          const next = cur === -1 ? hist.length - 1 : Math.max(0, cur - 1)
+          const item = hist[next]
+          if (item === undefined) return
+          setHistoryIndex(next)
+          textarea.setText(item)
+          textarea.gotoLineEnd()
+          setInputText(item)
+          setSlashDismissed(true)
+        },
+      },
+      {
+        id: "baton.history.next",
+        bind: "down",
+        title: "Next prompt",
+        group: "Baton",
+        run: () => {
+          const cur = historyIndex()
+          if (cur === -1 || !textarea || textarea.isDestroyed) return
+          const hist = promptHistory()
+          const next = cur + 1
+          if (next >= hist.length) {
+            const draft = historyDraft()
+            setHistoryIndex(-1)
+            textarea.setText(draft)
+            textarea.gotoLineEnd()
+            setInputText(draft)
+            return
+          }
+          const item = hist[next]
+          if (item === undefined) return
+          setHistoryIndex(next)
+          textarea.setText(item)
+          textarea.gotoLineEnd()
+          setInputText(item)
+        },
+      },
     ],
   }))
 
@@ -810,14 +1092,9 @@ export function BatonWorkspace() {
 
   const modeLabel = createMemo(() => {
     const current = mode()
-    if (!wide()) {
-      if (current === "handoff") return "HANDOFF"
-      if (current === "orchestrator") return "ORCH"
-      return "CODER"
-    }
-    if (current === "handoff") return "HANDOFF (Orchestrator → Coder)"
-    if (current === "orchestrator") return "DIRECT → Orchestrator"
-    return "DIRECT → Coder"
+    if (current === "handoff") return "HANDOFF"
+    if (current === "orchestrator") return "ORCH"
+    return "CODER"
   })
 
   return (
@@ -834,31 +1111,31 @@ export function BatonWorkspace() {
         gap={0}
       >
         <box flexDirection="row" justifyContent="space-between" alignItems="center">
-          <box flexDirection="row" gap={2} alignItems="center">
-            <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
+          <box flexDirection="row" gap={2} alignItems="center" flexShrink={1}>
+            <text fg={theme.text.base} attributes={TextAttributes.BOLD} wrapMode="none" flexShrink={0}>
               {`${NF.baton} BATON`}
             </text>
-            <text fg={phaseColor()} attributes={TextAttributes.BOLD}>
+            <text fg={phaseColor()} attributes={TextAttributes.BOLD} wrapMode="none" flexShrink={0}>
               {baton.state.phase.toUpperCase()}
               {baton.isRunning() ? ` ${RELAY_DOTS[animTick() % RELAY_DOTS.length]}` : ""}
             </text>
-            <text fg={theme.text.muted}>{`R${baton.state.round}/${baton.state.maxRounds}`}</text>
-            <Show when={wide()}>
-              <text fg={baton.transition.until > nowMs() ? theme.text.feedback.warning.base : theme.text.faint}>
+            <text fg={theme.text.muted} wrapMode="none" flexShrink={0}>
+              {`R${baton.state.round}/${baton.state.maxRounds}`}
+            </text>
+            <Show when={!compactHeader()}>
+              <text
+                fg={baton.transition.until > nowMs() ? theme.text.feedback.warning.base : theme.text.faint}
+                wrapMode="none"
+              >
                 {relayStatusBanner()}
               </text>
             </Show>
           </box>
-          <box flexDirection="row" gap={2} alignItems="center">
-            <box
-              onMouseUp={() => {
-                setDrawerOpen(true)
-                setDrawerTab("diff")
-                void baton.refreshDiff()
-              }}
-            >
-              <text fg={theme.text.muted}>
-                {`Diff: +${baton.state.diffStats.additions} -${baton.state.diffStats.deletions} (${baton.state.diffStats.files}f)`}
+          <box flexDirection="row" gap={2} alignItems="center" flexShrink={0}>
+            <box onMouseUp={openDiffDrawer}>
+              <text fg={theme.text.muted} wrapMode="none">
+                {`Diff: +${baton.state.diffStats.additions} -${baton.state.diffStats.deletions}`}
+                {compactHeader() ? "" : ` (${baton.state.diffStats.files}f)`}
               </text>
             </box>
             <box
@@ -867,34 +1144,38 @@ export function BatonWorkspace() {
                 setDrawerTab("tests")
               }}
             >
-              <text fg={testBadgeColor()}>{`Tests: ${baton.state.testStatus.status.toUpperCase()}`}</text>
+              <text fg={testBadgeColor()} wrapMode="none">
+                {`Tests: ${baton.state.testStatus.status.toUpperCase()}`}
+              </text>
             </box>
             <box onMouseUp={() => dialog.replace(() => <DialogBatonStats baton={baton} />)}>
-              <text fg={theme.text.feedback.info.base}>{`[${NF.stats} Stats]`}</text>
+              <text fg={theme.text.action.primary.base} wrapMode="none">{`[${NF.stats} Stats]`}</text>
             </box>
             <box onMouseUp={() => dialog.replace(() => <DialogBatonSubscriptions baton={baton} />)}>
-              <text fg={theme.text.feedback.success.base}>{`[${NF.badge} Subs]`}</text>
+              <text fg={theme.text.action.primary.base} wrapMode="none">{`[${NF.badge} Subs]`}</text>
             </box>
-            <box onMouseUp={() => dialog.replace(() => <DialogBatonImport baton={baton} />)}>
-              <text fg={theme.text.muted}>{`[${NF.skill} Import]`}</text>
-            </box>
-            <box onMouseUp={() => dialog.replace(() => <DialogBatonHelp />)}>
-              <text fg={theme.text.faint}>[Help]</text>
-            </box>
-            <box onMouseUp={() => route.navigate({ type: "home" })}>
-              <text fg={theme.text.faint}>[Classic]</text>
-            </box>
+            <Show when={!compactHeader()}>
+              <box onMouseUp={() => dialog.replace(() => <DialogBatonImport baton={baton} />)}>
+                <text fg={theme.text.muted} wrapMode="none">{`[${NF.skill} Import]`}</text>
+              </box>
+              <box onMouseUp={() => dialog.replace(() => <DialogBatonHelp />)}>
+                <text fg={theme.text.faint} wrapMode="none">[Help]</text>
+              </box>
+              <box onMouseUp={() => route.navigate({ type: "home" })}>
+                <text fg={theme.text.faint} wrapMode="none">[Classic]</text>
+              </box>
+            </Show>
           </box>
         </box>
 
         <box flexDirection="row" gap={2} alignItems="center">
-          <box onMouseUp={() => baton.openModelPicker("orchestrator")}>
-            <text fg={theme.text.feedback.info.base}>
+          <box onMouseUp={() => baton.openModelPicker("orchestrator")} flexShrink={1}>
+            <text fg={orchestratorAccent()} wrapMode="none">
               {`[Ctrl+O] ${providerIcon(baton.state.orchestratorModel ?? undefined)} Orch: ${formatModel(baton.state.orchestratorModel)}`}
             </text>
           </box>
-          <box onMouseUp={() => baton.openModelPicker("coder")}>
-            <text fg={theme.text.feedback.warning.base}>
+          <box onMouseUp={() => baton.openModelPicker("coder")} flexShrink={1}>
+            <text fg={coderAccent()} wrapMode="none">
               {`[Ctrl+K] ${providerIcon(baton.state.coderModel ?? undefined)} Coder: ${formatModel(baton.state.coderModel)}`}
             </text>
           </box>
@@ -908,106 +1189,133 @@ export function BatonWorkspace() {
       </box>
 
       {/* Startup & Phase Relay Pipeline */}
-      <Show when={dimensions().height >= 26}>
-        <BatonPipeline phase={baton.state.phase} />
+      <Show when={dimensions().height >= 20}>
+        <BatonPipeline phase={baton.state.phase} maxWidth={dimensions().width} />
       </Show>
 
       {/* Dual-Pane Split Viewport */}
-      <box flexGrow={1} minHeight={3} overflow="hidden" flexDirection={wide() ? "row" : "column"} gap={1} paddingTop={0}>
-        {/* Left/Top Pane: Cloud Orchestrator */}
-        <box
-          flexGrow={1}
-          flexBasis={0}
-          minWidth={0}
-          minHeight={0}
-          flexDirection="column"
-          border={["top", "right", "bottom", "left"]}
-          customBorderChars={SplitBorder.customBorderChars}
-          borderColor={
-            orchestratorBusy() || baton.state.phase === "planning" || baton.state.phase === "reviewing"
-              ? theme.text.feedback.info.base
-              : theme.border.base
-          }
-          paddingLeft={1}
-          paddingRight={1}
-        >
-          <box flexShrink={0} flexDirection="row" justifyContent="space-between" alignItems="center">
-            <text fg={theme.text.feedback.info.base} attributes={TextAttributes.BOLD}>
-              {`${providerIcon(baton.state.orchestratorModel ?? undefined)} CLOUD ORCHESTRATOR · ${formatModel(baton.state.orchestratorModel)}`}
-            </text>
-            <Show when={orchestratorBusy()} fallback={<text fg={theme.text.faint}>Architect / Reviewer</text>}>
-              <Spinner color={theme.text.feedback.info.base}>Thinking</Spinner>
-            </Show>
-          </box>
-            <Show
-            when={!useCliOrchestrator()}
-            fallback={
-              <CliMessageFeed
-                messages={baton.state.orchestratorCliMessages}
-                emptyTitle={`Architect & Reviewer (${cliHarnessDisplayName(baton.state.orchestratorModel)})`}
-                emptyHint="Type a task below to start a Baton handoff, or press Ctrl+O / Ctrl+U to change subscription."
-                accentColor={() => theme.text.feedback.info.base}
-              />
-            }
-          >
-            <MessageFeed
-              sessionID={baton.state.orchestratorSessionID}
-              emptyTitle="Architect & Reviewer (Read-Only)"
-              emptyHint="Type a task below to start a Baton handoff, or press Ctrl+O to pick your Cloud Orchestrator."
-              accentColor={() => theme.text.feedback.info.base}
-            />
+      <Show when={zoomTarget() !== "diff"}>
+        <box flexGrow={1} minHeight={3} overflow="hidden" flexDirection={wide() ? "row" : "column"} gap={1} paddingTop={0}>
+          {/* Left/Top Pane: Cloud Orchestrator */}
+          <Show when={zoomTarget() !== "coder"}>
+            <box
+              flexGrow={zoomTarget() === "orchestrator" ? 1 : splitGrow().orchestrator}
+              flexBasis={0}
+              minWidth={0}
+              minHeight={0}
+              flexDirection="column"
+              border={["top", "right", "bottom", "left"]}
+              customBorderChars={SplitBorder.customBorderChars}
+              borderColor={
+                orchestratorBusy() || baton.state.phase === "planning" || baton.state.phase === "reviewing"
+                  ? orchestratorAccent()
+                  : theme.border.base
+              }
+              paddingLeft={1}
+              paddingRight={1}
+            >
+              <box flexShrink={0} flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+                <text fg={orchestratorAccent()} attributes={TextAttributes.BOLD} wrapMode="none" flexShrink={1}>
+                  {`${providerIcon(baton.state.orchestratorModel ?? undefined)} ORCHESTRATOR · ${formatModel(baton.state.orchestratorModel, Math.max(16, Math.floor(dimensions().width / 4) - 10))}`}
+                </text>
+                <Show
+                  when={orchestratorBusy()}
+                  fallback={
+                    <text fg={theme.text.faint} wrapMode="none" flexShrink={0}>
+                      {zoomTarget() === "orchestrator" ? "[Zoomed]" : "Architect"}
+                    </text>
+                  }
+                >
+                  <Spinner color={orchestratorAccent()}>Thinking</Spinner>
+                </Show>
+              </box>
+              <Show
+                when={!useCliOrchestrator()}
+                fallback={
+                  <CliMessageFeed
+                    messages={baton.state.orchestratorCliMessages}
+                    emptyTitle={`Architect & Reviewer (${cliHarnessDisplayName(baton.state.orchestratorModel)})`}
+                    emptyHint="Type a task below to start a Baton handoff, or press Ctrl+O / Ctrl+U to change subscription."
+                    accentColor={orchestratorAccent}
+                    orchestratorAccent={orchestratorAccent}
+                  />
+                }
+              >
+                <MessageFeed
+                  sessionID={baton.state.orchestratorSessionID}
+                  emptyTitle="Architect & Reviewer (Read-Only)"
+                  emptyHint="Type a task below to start a Baton handoff, or press Ctrl+O to pick your Cloud Orchestrator."
+                  accentColor={orchestratorAccent}
+                  orchestratorAccent={orchestratorAccent}
+                  showThinking={showThinking}
+                  onToggleThinking={() => setShowThinking((v) => !v)}
+                  onOpenDiff={openDiffDrawer}
+                />
+              </Show>
+            </box>
           </Show>
-        </box>
 
-        {/* Right/Bottom Pane: Local Coder */}
-        <box
-          flexGrow={1}
-          flexBasis={0}
-          minWidth={0}
-          minHeight={0}
-          flexDirection="column"
-          border={["top", "right", "bottom", "left"]}
-          customBorderChars={SplitBorder.customBorderChars}
-          borderColor={
-            coderBusy() || baton.state.phase === "coding"
-              ? theme.text.feedback.warning.base
-              : theme.border.base
-          }
-          paddingLeft={1}
-          paddingRight={1}
-        >
-          <box flexShrink={0} flexDirection="row" justifyContent="space-between" alignItems="center">
-            <text fg={theme.text.feedback.warning.base} attributes={TextAttributes.BOLD}>
-              {`${providerIcon(baton.state.coderModel ?? undefined)} LOCAL CODER · ${formatModel(baton.state.coderModel)}`}
-            </text>
-            <Show when={coderBusy()} fallback={<text fg={theme.text.faint}>Editor / Tools</text>}>
-              <Spinner color={theme.text.feedback.warning.base}>Editing</Spinner>
-            </Show>
-          </box>
-          <Show
-            when={!useCliCoder()}
-            fallback={
-              <CliMessageFeed
-                messages={baton.state.coderCliMessages}
-                emptyTitle={`Local Coder (${cliHarnessDisplayName(baton.state.coderModel)})`}
-                emptyHint="Applies plans directly in the workspace via your CLI subscription. Press Ctrl+K / Ctrl+U to switch."
-                accentColor={() => theme.text.feedback.warning.base}
-              />
-            }
-          >
-            <MessageFeed
-              sessionID={baton.state.coderSessionID}
-              emptyTitle="Local Coder (Editor & Tools)"
-              emptyHint="Applies the Architect's plan with file edits and tools. Press Ctrl+K to pick your Local Coder."
-              accentColor={() => theme.text.feedback.warning.base}
-            />
+          {/* Right/Bottom Pane: Local Coder */}
+          <Show when={zoomTarget() !== "orchestrator"}>
+            <box
+              flexGrow={zoomTarget() === "coder" ? 1 : splitGrow().coder}
+              flexBasis={0}
+              minWidth={0}
+              minHeight={0}
+              flexDirection="column"
+              border={["top", "right", "bottom", "left"]}
+              customBorderChars={SplitBorder.customBorderChars}
+              borderColor={coderBusy() || baton.state.phase === "coding" ? coderAccent() : theme.border.base}
+              paddingLeft={1}
+              paddingRight={1}
+            >
+              <box flexShrink={0} flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+                <text fg={coderAccent()} attributes={TextAttributes.BOLD} wrapMode="none" flexShrink={1}>
+                  {`${providerIcon(baton.state.coderModel ?? undefined)} LOCAL CODER · ${formatModel(baton.state.coderModel, Math.max(16, Math.floor(dimensions().width / 4) - 10))}`}
+                </text>
+                <Show
+                  when={coderBusy()}
+                  fallback={
+                    <text fg={theme.text.faint} wrapMode="none" flexShrink={0}>
+                      {zoomTarget() === "coder" ? "[Zoomed]" : "Editor"}
+                    </text>
+                  }
+                >
+                  <Spinner color={coderAccent()}>Editing</Spinner>
+                </Show>
+              </box>
+              <Show
+                when={!useCliCoder()}
+                fallback={
+                  <CliMessageFeed
+                    messages={baton.state.coderCliMessages}
+                    emptyTitle={`Local Coder (${cliHarnessDisplayName(baton.state.coderModel)})`}
+                    emptyHint="Applies plans directly in the workspace via your CLI subscription. Press Ctrl+K / Ctrl+U to switch."
+                    accentColor={coderAccent}
+                    orchestratorAccent={orchestratorAccent}
+                  />
+                }
+              >
+                <MessageFeed
+                  sessionID={baton.state.coderSessionID}
+                  emptyTitle="Local Coder (Editor & Tools)"
+                  emptyHint="Applies the Architect's plan with file edits and tools. Press Ctrl+K to pick your Local Coder."
+                  accentColor={coderAccent}
+                  orchestratorAccent={orchestratorAccent}
+                  showThinking={showThinking}
+                  onToggleThinking={() => setShowThinking((v) => !v)}
+                  onOpenDiff={openDiffDrawer}
+                />
+              </Show>
+            </box>
           </Show>
         </box>
-      </box>
+      </Show>
 
       {/* Shared State Drawer */}
       <box
         flexShrink={0}
+        flexGrow={zoomTarget() === "diff" ? 1 : 0}
         flexDirection="column"
         border={["top", "right", "bottom", "left"]}
         customBorderChars={SplitBorder.customBorderChars}
@@ -1015,7 +1323,15 @@ export function BatonWorkspace() {
         marginTop={0}
         paddingLeft={1}
         paddingRight={1}
-        height={drawerOpen() ? (dimensions().height >= 34 ? 8 : 5) : 3}
+        height={
+          zoomTarget() === "diff"
+            ? undefined
+            : drawerOpen()
+              ? dimensions().height >= 34
+                ? 8
+                : 5
+              : 3
+        }
       >
         <box flexShrink={0} flexDirection="row" justifyContent="space-between" alignItems="center">
           <box flexDirection="row" gap={2}>
@@ -1086,7 +1402,7 @@ export function BatonWorkspace() {
           </box>
         </box>
 
-        <Show when={drawerOpen()}>
+        <Show when={drawerOpen() || zoomTarget() === "diff"}>
           <scrollbox flexGrow={1} scrollAcceleration={scrollAcceleration()}>
             <Switch>
               <Match when={drawerTab() === "tasks"}>
@@ -1152,7 +1468,7 @@ export function BatonWorkspace() {
                     </text>
                     <Show when={baton.state.testStatus.command}>
                       <box onMouseUp={() => void baton.runTestsNow()}>
-                        <text fg={theme.text.feedback.info.base}>[Run Now]</text>
+                        <text fg={theme.text.action.primary.base}>[Run Now]</text>
                       </box>
                     </Show>
                   </box>
@@ -1169,7 +1485,7 @@ export function BatonWorkspace() {
                       {`${NF.host} ${baton.stats.hostname} · ${NF.folder} ${baton.stats.projectFolder} · ${baton.stats.sessionTotals.turns} steps (${formatTokensCompact(baton.stats.sessionTotals.outputTokens)} out)`}
                     </text>
                     <box onMouseUp={() => dialog.replace(() => <DialogBatonStats baton={baton} />)}>
-                      <text fg={theme.text.feedback.info.base}>[Ctrl+G Full Stats]</text>
+                      <text fg={theme.text.action.primary.base}>[Ctrl+G Full Stats]</text>
                     </box>
                   </box>
                   <text fg={theme.text.muted}>
@@ -1194,6 +1510,46 @@ export function BatonWorkspace() {
         </Show>
       </box>
 
+      {/* Interactive Review Verdict Bar */}
+      <Show when={baton.state.phase === "awaiting_user" || (baton.state.phase === "done" && baton.state.diffStats.files > 0)}>
+        <box
+          flexShrink={0}
+          flexDirection="row"
+          justifyContent="space-between"
+          alignItems="center"
+          border={["top", "right", "bottom", "left"]}
+          customBorderChars={SplitBorder.customBorderChars}
+          borderColor={theme.text.action.primary.base}
+          paddingLeft={1}
+          paddingRight={1}
+        >
+          <text fg={theme.text.base} attributes={TextAttributes.BOLD} wrapMode="none">
+            {`${NF.spark} Review Ready (+${baton.state.diffStats.additions}/-${baton.state.diffStats.deletions} in ${baton.state.diffStats.files}f)`}
+          </text>
+          <box flexDirection="row" gap={2} flexShrink={0}>
+            <box onMouseUp={() => baton.acceptReview()}>
+              <text fg={theme.text.feedback.success.base} attributes={TextAttributes.BOLD} wrapMode="none">
+                [Keep Changes]
+              </text>
+            </box>
+            <box
+              onMouseUp={() => {
+                setMode("coder")
+                fillCommand("Revise: ")
+              }}
+            >
+              <text fg={theme.text.action.primary.base} wrapMode="none">[Revise...]</text>
+            </box>
+            <box onMouseUp={openDiffDrawer}>
+              <text fg={theme.text.action.primary.base} wrapMode="none">[Full Diff]</text>
+            </box>
+            <box onMouseUp={() => void baton.revertDiff()}>
+              <text fg={theme.text.feedback.error.base} wrapMode="none">[Revert Tracked]</text>
+            </box>
+          </box>
+        </box>
+      </Show>
+
       {/* Optional Permission Prompt from Coder Session */}
       <Show when={pendingPermission()}>
         {(request) => <PermissionPrompt request={request()} directory={baton.workingDirectory()} />}
@@ -1206,12 +1562,12 @@ export function BatonWorkspace() {
           flexDirection="column"
           border={["top", "right", "bottom", "left"]}
           customBorderChars={SplitBorder.customBorderChars}
-          borderColor={theme.text.feedback.info.base}
+          borderColor={theme.text.action.primary.base}
           paddingLeft={1}
           paddingRight={1}
         >
           <box flexDirection="row" justifyContent="space-between" alignItems="center">
-            <text fg={theme.text.feedback.info.base} attributes={TextAttributes.BOLD}>
+            <text fg={theme.text.action.primary.base} attributes={TextAttributes.BOLD}>
               Commands
             </text>
             <text fg={theme.text.faint}>↑↓ navigate · Tab complete · Enter run · Esc close</text>
@@ -1250,7 +1606,7 @@ export function BatonWorkspace() {
       {/* Bottom Input Bar */}
       <box
         flexShrink={0}
-        minHeight={4}
+        minHeight={composerHeight() + 3}
         flexDirection="column"
         border={["top", "right", "bottom", "left"]}
         customBorderChars={SplitBorder.customBorderChars}
@@ -1259,41 +1615,53 @@ export function BatonWorkspace() {
         paddingLeft={1}
         paddingRight={1}
       >
-        <box flexDirection="row" justifyContent="space-between" alignItems="center">
-          <box flexDirection="row" gap={2}>
+        <box flexDirection="row" justifyContent="space-between" alignItems="center" gap={2}>
+          <box flexDirection="row" gap={2} flexShrink={0}>
             <box onMouseUp={cycleMode}>
-              <text fg={theme.text.feedback.info.base} attributes={TextAttributes.BOLD}>
+              <text fg={theme.text.action.primary.base} attributes={TextAttributes.BOLD} wrapMode="none">
                 {`[Tab] ${modeLabel()}`}
               </text>
             </box>
-            <box onMouseUp={() => void baton.runReviewNow()}>
-              <text fg={theme.text.muted}>[Ctrl+R Review]</text>
+            <box onMouseUp={cycleZoom}>
+              <text fg={zoomTarget() === "none" ? theme.text.muted : theme.text.action.primary.base} wrapMode="none">
+                {zoomTarget() === "none" ? "[Ctrl+Z Zoom]" : `[Ctrl+Z ${zoomTarget()}]`}
+              </text>
             </box>
-            <box
-              onMouseUp={() => {
-                setDrawerOpen(true)
-                setDrawerTab("tests")
-                void baton.runTestsNow()
-              }}
-            >
-              <text fg={theme.text.muted}>[Ctrl+T Test]</text>
+            <box onMouseUp={() => setShowThinking((prev) => !prev)}>
+              <text fg={showThinking() ? theme.text.action.primary.base : theme.text.muted} wrapMode="none">
+                {showThinking() ? "[Ctrl+E Think:ON]" : "[Ctrl+E Think]"}
+              </text>
             </box>
+            <Show when={wide()}>
+              <box onMouseUp={() => void baton.runReviewNow()}>
+                <text fg={theme.text.muted} wrapMode="none">[Ctrl+R Rev]</text>
+              </box>
+              <box
+                onMouseUp={() => {
+                  setDrawerOpen(true)
+                  setDrawerTab("tests")
+                  void baton.runTestsNow()
+                }}
+              >
+                <text fg={theme.text.muted} wrapMode="none">[Ctrl+T Test]</text>
+              </box>
+            </Show>
           </box>
-          <Show when={dimensions().width >= 105}>
-            <text fg={theme.text.faint}>
-              /subs · /models · /settings · /stats · /import · /skills · /help · /classic
+          <Show when={dimensions().width >= 136}>
+            <text fg={theme.text.faint} wrapMode="none" flexShrink={1}>
+              /subs · /models · /zoom · /split · /thinking · /keep · /help
             </text>
           </Show>
         </box>
 
-        <box flexDirection="row" gap={1} alignItems="center">
-          <text fg={theme.text.feedback.info.base} attributes={TextAttributes.BOLD}>
+        <box flexDirection="row" gap={1} alignItems="flex-start">
+          <text fg={theme.text.action.primary.base} attributes={TextAttributes.BOLD}>
             ›
           </text>
           <textarea
             flexGrow={1}
-            height={1}
-            wrapMode="none"
+            height={composerHeight()}
+            wrapMode="word"
             ref={(val: TextareaRenderable) => {
               textarea = val
             }}

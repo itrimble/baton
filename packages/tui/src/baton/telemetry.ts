@@ -328,3 +328,216 @@ export function selectActiveHost(snapshot: LabRouterSnapshot, modelID?: string) 
   if (firstOnline) return { host: firstOnline, model: snapshot.models.find((m) => m.host === firstOnline.name) }
   return { host: snapshot.hosts[0], model: snapshot.models[0] }
 }
+
+function parsePrometheusMetric(raw: string, names: string[]): number | undefined {
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith("#")) continue
+    const spaceIdx = trimmed.lastIndexOf(" ")
+    if (spaceIdx <= 0) continue
+    const metricPart = trimmed.slice(0, spaceIdx)
+    const metricName = metricPart.split("{")[0]?.trim()
+    if (!metricName || !names.includes(metricName)) continue
+    const parsed = Number(trimmed.slice(spaceIdx + 1).trim())
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return undefined
+}
+
+export function parseLlamaCppMetrics(raw: string): {
+  tps?: number
+  promptTps?: number
+  kvUsedPct?: number
+  activeCount: number
+} {
+  const tps = parsePrometheusMetric(raw, [
+    "llamacpp:predicted_tokens_seconds",
+    "llamacpp_predicted_tokens_seconds",
+  ])
+  const promptTps = parsePrometheusMetric(raw, [
+    "llamacpp:prompt_tokens_seconds",
+    "llamacpp_prompt_tokens_seconds",
+  ])
+  const kvRatio = parsePrometheusMetric(raw, [
+    "llamacpp:kv_cache_usage_ratio",
+    "llamacpp_kv_cache_usage_ratio",
+  ])
+  const active = parsePrometheusMetric(raw, [
+    "llamacpp:requests_processing",
+    "llamacpp_requests_processing",
+  ])
+  const kvUsedPct =
+    kvRatio !== undefined ? Math.round(Math.min(1, Math.max(0, kvRatio)) * 100) : undefined
+  return {
+    tps: tps && tps > 0 ? tps : undefined,
+    promptTps: promptTps && promptTps > 0 ? promptTps : undefined,
+    kvUsedPct,
+    activeCount: active !== undefined ? Math.max(0, Math.round(active)) : 0,
+  }
+}
+
+export function parseOpenAiModels(json: unknown, hostName: string, engine: string): LabActiveModel[] {
+  const root = asRecord(json)
+  if (!root) return []
+  const rawList = Array.isArray(root.data) ? root.data : Array.isArray(root.models) ? root.models : []
+  const models: LabActiveModel[] = []
+  for (const item of rawList) {
+    const entry = asRecord(item)
+    const id = asString(entry?.id) ?? asString(entry?.name)
+    if (!id) continue
+    const ctx = asNumber(entry?.max_model_len) ?? asNumber(entry?.context_length)
+    models.push({
+      id,
+      host: hostName,
+      ctx,
+      engine,
+      busy: false,
+      quant: inferQuantization(id, engine),
+    })
+  }
+  return models
+}
+
+export function parseOllamaPs(json: unknown, hostName = "ollama"): {
+  host?: LabHostTelemetry
+  models: LabActiveModel[]
+} {
+  const root = asRecord(json)
+  if (!root || !Array.isArray(root.models)) return { models: [] }
+  const models: LabActiveModel[] = []
+  let vramUsedBytes = 0
+  let totalSizeBytes = 0
+  for (const item of root.models) {
+    const entry = asRecord(item)
+    const id = asString(entry?.name) ?? asString(entry?.model)
+    if (!id) continue
+    const details = asRecord(entry?.details)
+    const quantLabel = asString(details?.quantization_level)
+    const vram = asNumber(entry?.size_vram) ?? 0
+    const size = asNumber(entry?.size) ?? vram
+    vramUsedBytes += vram
+    totalSizeBytes += size
+    models.push({
+      id,
+      host: hostName,
+      ctx: asNumber(entry?.context_length),
+      engine: quantLabel ? `ollama-${quantLabel}` : "ollama",
+      busy: true,
+      quant: quantLabel ?? inferQuantization(id, "ollama"),
+    })
+  }
+  const host: LabHostTelemetry = {
+    name: hostName,
+    online: true,
+    mode: "ollama",
+    dailyModel: models[0]?.id,
+    activeCount: models.length,
+    gttUsedBytes: vramUsedBytes > 0 ? vramUsedBytes : undefined,
+    gttTotalBytes: totalSizeBytes > 0 ? totalSizeBytes : undefined,
+    gttUsedPct: totalSizeBytes > 0 ? Math.round((vramUsedBytes / totalSizeBytes) * 100) : undefined,
+  }
+  return { host, models }
+}
+
+function fetchTextWithTimeout(url: string, timeoutMs: number): Promise<string | undefined> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  return fetch(url, { signal: controller.signal })
+    .then(async (res) => (res.ok ? res.text() : undefined))
+    .catch(() => undefined)
+    .finally(() => clearTimeout(timer))
+}
+
+function fetchJsonWithTimeout(url: string, timeoutMs: number): Promise<unknown> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  return fetch(url, { signal: controller.signal })
+    .then(async (res) => (res.ok ? res.json() : undefined))
+    .catch(() => undefined)
+    .finally(() => clearTimeout(timer))
+}
+
+function openAiBaseCandidates(): Array<{ base: string; name: string; engine: string }> {
+  const list: Array<{ base: string; name: string; engine: string }> = [
+    { base: "http://127.0.0.1:1234", name: "lmstudio", engine: "lm-studio" },
+  ]
+  const envBase = process.env.OPENAI_BASE_URL?.trim()
+  if (envBase) {
+    const clean = envBase.replace(/\/+$/, "").replace(/\/v1$/, "")
+    if (!clean.includes(":8080") && !clean.includes(":1234") && !clean.includes(":11434")) {
+      list.push({ base: clean, name: "openai-local", engine: "openai-compatible" })
+    }
+  }
+  return list
+}
+
+export async function probeLocalEngines(timeoutMs = 900): Promise<LabRouterSnapshot> {
+  const fetchedAt = Date.now()
+  const hosts: LabHostTelemetry[] = []
+  const models: LabActiveModel[] = []
+  const detectedUrls: string[] = []
+
+  const llamaPromise = Promise.all([
+    fetchJsonWithTimeout("http://127.0.0.1:8080/v1/models", timeoutMs),
+    fetchTextWithTimeout("http://127.0.0.1:8080/metrics", timeoutMs),
+  ]).then(([modelsJson, metricsText]) => {
+    const parsedModels = parseOpenAiModels(modelsJson, "llama.cpp", "llama.cpp")
+    const metrics = metricsText ? parseLlamaCppMetrics(metricsText) : undefined
+    if (parsedModels.length === 0 && !metrics) return
+    detectedUrls.push("http://127.0.0.1:8080")
+    for (const model of parsedModels) {
+      models.push({
+        id: model.id,
+        host: model.host,
+        ctx: model.ctx,
+        engine: model.engine,
+        busy: (metrics?.activeCount ?? 0) > 0,
+        quant: model.quant,
+      })
+    }
+    hosts.push({
+      name: "llama.cpp",
+      online: true,
+      mode: "llama-server",
+      dailyModel: parsedModels[0]?.id,
+      tps: metrics?.tps,
+      activeCount: metrics?.activeCount ?? 0,
+      kvUsedPct: metrics?.kvUsedPct,
+    })
+  })
+
+  const ollamaPromise = fetchJsonWithTimeout("http://127.0.0.1:11434/api/ps", timeoutMs).then((psJson) => {
+    const parsed = parseOllamaPs(psJson, "ollama")
+    if (!parsed.host) return
+    detectedUrls.push("http://127.0.0.1:11434")
+    hosts.push(parsed.host)
+    models.push(...parsed.models)
+  })
+
+  const openAiPromises = openAiBaseCandidates().map((candidate) =>
+    fetchJsonWithTimeout(`${candidate.base}/v1/models`, timeoutMs).then((json) => {
+      const parsedModels = parseOpenAiModels(json, candidate.name, candidate.engine)
+      if (parsedModels.length === 0) return
+      detectedUrls.push(candidate.base)
+      models.push(...parsedModels)
+      hosts.push({
+        name: candidate.name,
+        online: true,
+        mode: candidate.engine,
+        dailyModel: parsedModels[0]?.id,
+        activeCount: 0,
+      })
+    }),
+  )
+
+  await Promise.all([llamaPromise, ollamaPromise, ...openAiPromises])
+
+  return {
+    reachable: hosts.length > 0,
+    url: detectedUrls[0] ?? "local-probe",
+    fetchedAt,
+    inFlightCount: hosts.reduce((acc, host) => acc + host.activeCount, 0),
+    hosts,
+    models,
+  }
+}

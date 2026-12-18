@@ -1,6 +1,6 @@
 import { Show, createMemo, createSignal, onCleanup } from "solid-js"
 import { TextAttributes } from "@opentui/core"
-import { useBaton } from "../context/baton"
+import { useBatonOptional } from "../context/baton"
 import { useTheme } from "../context/theme"
 import { useTerminalDimensions } from "../util/terminal-dimensions"
 import { SplitBorder } from "../ui/border"
@@ -12,131 +12,192 @@ export function BatonPipeline(props: {
   phase?: BatonPhase
   showSubtitle?: boolean
   maxWidth?: number
+  compact?: boolean
+  orchestratorLabel?: string
+  coderLabel?: string
+  hostSummary?: string
+  tick?: number
 }) {
-  const baton = useBaton()
+  const baton = useBatonOptional()
   const theme = useTheme()
   const dimensions = useTerminalDimensions()
-  const [tick, setTick] = createSignal(0)
 
-  const timer = setInterval(() => {
-    setTick((value) => (value + 1) % 100000)
-  }, 130)
-  onCleanup(() => clearInterval(timer))
+  const [internalTick, setInternalTick] = createSignal(0)
+  const timer =
+    props.tick === undefined
+      ? setInterval(() => setInternalTick((value) => (value + 1) % 10000), 140)
+      : undefined
+  onCleanup(() => {
+    if (timer) clearInterval(timer)
+  })
 
-  const phase = () => props.phase ?? baton.state.phase
-  const wide = createMemo(() => dimensions().width >= 96)
-  const connectorWidth = createMemo(() => (wide() ? 8 : 5))
-  const frame = createMemo(() => buildPipelineFrame(tick(), phase(), connectorWidth()))
+  const activeTick = () => props.tick ?? internalTick()
+  const phase = (): BatonPhase => props.phase ?? baton?.state.phase ?? "idle"
+  const availableWidth = () => props.maxWidth ?? dimensions().width
+  const isCompact = () => Boolean(props.compact) || availableWidth() < 96
+  const connectorWidth = () => {
+    const w = availableWidth()
+    if (w >= 132) return 9
+    if (w >= 100) return 6
+    return 4
+  }
 
-  const activeCluster = createMemo(() =>
-    selectActiveHost(baton.stats.labRouter, baton.state.coderModel?.modelID),
-  )
+  const frame = createMemo(() => buildPipelineFrame(activeTick(), phase(), connectorWidth()))
+
+  const orchestratorAccent = () => theme.categorical[0][500]
+  const coderAccent = () => (theme.categorical[1] ?? theme.categorical[0])[500]
 
   const stageColor = (stage: "plan" | "code" | "test" | "review") => {
+    if (phase() === "error" && stage === "review") return theme.text.feedback.error.base
     const f = frame()
     if (f.allComplete) return theme.text.feedback.success.base
     if (f.activeStage !== stage) return theme.text.muted
-    if (stage === "code") return theme.text.feedback.warning.base
+    if (stage === "plan") return orchestratorAccent()
+    if (stage === "code") return coderAccent()
     if (stage === "test") return theme.text.feedback.success.base
-    return theme.text.feedback.info.base
+    return theme.text.action.primary.base
   }
-
-  const stageAttrs = (stage: "plan" | "code" | "test" | "review") =>
-    frame().activeStage === stage || frame().allComplete ? TextAttributes.BOLD : TextAttributes.NONE
 
   const connectorColor = (index: number) => {
     const f = frame()
     if (f.allComplete) return theme.text.feedback.success.base
     if (f.activeConnector !== index) return theme.text.faint
-    if (f.activeStage === "code") return theme.text.feedback.warning.base
+    if (f.activeStage === "plan") return orchestratorAccent()
+    if (f.activeStage === "code") return coderAccent()
     if (f.activeStage === "test") return theme.text.feedback.success.base
-    return theme.text.feedback.info.base
+    return theme.text.action.primary.base
   }
 
   const orchLabel = () => {
-    const m = baton.state.orchestratorModel
-    return m ? `${providerIcon(m)} ${m.providerID}/${m.modelID}` : `${NF.orchestrator} unassigned`
+    if (props.orchestratorLabel) return props.orchestratorLabel
+    const model = baton?.state.orchestratorModel
+    if (!model) return "Orchestrator"
+    return `${providerIcon(model)} ${model.modelID.slice(0, 20)}`
   }
 
   const coderLabel = () => {
-    const m = baton.state.coderModel
-    return m ? `${providerIcon(m)} ${m.providerID}/${m.modelID}` : `${NF.coder} unassigned`
+    if (props.coderLabel) return props.coderLabel
+    const model = baton?.state.coderModel
+    if (!model) return "Coder"
+    return `${providerIcon(model)} ${model.modelID.slice(0, 22)}`
   }
 
+  const hostBadge = createMemo(() => {
+    if (props.hostSummary) return props.hostSummary
+    if (!baton) return "local"
+    const active = selectActiveHost(baton.stats.labRouter, baton.state.coderModel?.modelID)
+    const host = active.host
+    if (!host) return baton.stats.hostname
+    const parts = [host.name]
+    if (host.tps && host.tps > 0) parts.push(`${host.tps.toFixed(1)} t/s`)
+    if (host.gttUsedBytes && host.gttTotalBytes) {
+      parts.push(`${formatBytesGiB(host.gttUsedBytes)}/${formatBytesGiB(host.gttTotalBytes)}`)
+      return parts.join(" · ")
+    }
+    if (active.model?.quant) parts.push(active.model.quant)
+    return parts.join(" · ")
+  })
+
   return (
-    <box
-      flexShrink={0}
-      width="100%"
-      maxWidth={props.maxWidth}
-      flexDirection="column"
-      border={["top", "right", "bottom", "left"]}
-      customBorderChars={SplitBorder.customBorderChars}
-      borderColor={theme.border.base}
-      paddingLeft={1}
-      paddingRight={1}
-      gap={0}
-    >
-      <box flexDirection="row" justifyContent="space-between" alignItems="center">
-        <box flexDirection="row" gap={2} alignItems="center">
-          <text fg={theme.text.feedback.info.base} attributes={TextAttributes.BOLD}>
-            {`${NF.baton} BATON PIPELINE`}
-          </text>
-          <text fg={theme.text.muted} wrapMode="none">
-            {`${orchLabel()}  →  ${coderLabel()}`}
+    <Show
+      when={!isCompact()}
+      fallback={
+        <box
+          paddingLeft={1}
+          paddingRight={1}
+          backgroundColor={theme.background.raised.base}
+          flexDirection="row"
+          justifyContent="space-between"
+          alignItems="center"
+          flexShrink={0}
+        >
+          <box flexDirection="row" gap={1} alignItems="center" flexShrink={1}>
+            <text fg={orchestratorAccent()} attributes={TextAttributes.BOLD} wrapMode="none">
+              {`${NF.baton} BATON`}
+            </text>
+            <text fg={stageColor("plan")} wrapMode="none">
+              [1 PLAN]
+            </text>
+            <text fg={connectorColor(0)} wrapMode="none">
+              {frame().connectors[0]}
+            </text>
+            <text fg={stageColor("code")} wrapMode="none">
+              [2 CODE]
+            </text>
+            <text fg={connectorColor(1)} wrapMode="none">
+              {frame().connectors[1]}
+            </text>
+            <text fg={stageColor("test")} wrapMode="none">
+              [3 TEST]
+            </text>
+            <text fg={connectorColor(2)} wrapMode="none">
+              {frame().connectors[2]}
+            </text>
+            <text fg={stageColor("review")} wrapMode="none">
+              [4 REV]
+            </text>
+          </box>
+          <text fg={theme.text.muted} wrapMode="none" flexShrink={0}>
+            {hostBadge()}
           </text>
         </box>
-        <Show when={baton.stats.labRouter.reachable}>
-          {(() => {
-            const host = activeCluster().host
-            if (!host) return null
-            const vram = host.gttTotalBytes
-              ? `VRAM ${formatBytesGiB(host.gttUsedBytes)}/${formatBytesGiB(host.gttTotalBytes)}`
-              : ""
-            return (
-              <text fg={theme.text.feedback.success.base} wrapMode="none">
-                {`${NF.host} ${host.name}${vram ? ` · ${vram}` : ""}`}
-              </text>
-            )
-          })()}
-        </Show>
-      </box>
-
-      <box flexDirection="row" justifyContent="center" alignItems="center" gap={1}>
-        <text fg={stageColor("plan")} attributes={stageAttrs("plan")} wrapMode="none">
-          {wide() ? `[ 1 ${NF.lightbulb} PLAN ]` : "[PLAN]"}
-        </text>
-        <text fg={connectorColor(0)} wrapMode="none">
-          {frame().connectors[0]}
-        </text>
-        <text fg={stageColor("code")} attributes={stageAttrs("code")} wrapMode="none">
-          {wide() ? `[ 2 ${NF.chip} CODE ]` : "[CODE]"}
-        </text>
-        <text fg={connectorColor(1)} wrapMode="none">
-          {frame().connectors[1]}
-        </text>
-        <text fg={stageColor("test")} attributes={stageAttrs("test")} wrapMode="none">
-          {wide() ? `[ 3 ${NF.check} TEST ]` : "[TEST]"}
-        </text>
-        <text fg={connectorColor(2)} wrapMode="none">
-          {frame().connectors[2]}
-        </text>
-        <text fg={stageColor("review")} attributes={stageAttrs("review")} wrapMode="none">
-          {wide() ? `[ 4 ${NF.orchestrator} REVIEW ]` : "[REVIEW]"}
-        </text>
-      </box>
-
-      <Show when={props.showSubtitle}>
+      }
+    >
+      <box
+        border={["left", "right"]}
+        borderColor={theme.border.base}
+        customBorderChars={{ ...SplitBorder.customBorderChars, topLeft: "┌", bottomLeft: "└" }}
+        paddingLeft={1}
+        paddingRight={1}
+        backgroundColor={theme.background.raised.base}
+        flexDirection="column"
+        flexShrink={0}
+      >
         <box flexDirection="row" justifyContent="space-between" alignItems="center">
-          <text fg={theme.text.faint} wrapMode="none">
-            {frame().loopCaption}
-          </text>
-          <Show when={wide()}>
+          <box flexDirection="row" gap={2} alignItems="center" flexShrink={1}>
+            <text fg={orchestratorAccent()} attributes={TextAttributes.BOLD} wrapMode="none">
+              {`${NF.baton} BATON PIPELINE`}
+            </text>
             <text fg={theme.text.muted} wrapMode="none">
-              Type /baton · /subs · /help
+              {`${orchLabel()}  →  ${coderLabel()}`}
+            </text>
+          </box>
+          <text fg={theme.text.muted} wrapMode="none" flexShrink={0}>
+            {hostBadge()}
+          </text>
+        </box>
+
+        <box flexDirection="row" justifyContent="space-between" alignItems="center" gap={2}>
+          <box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
+            <text fg={stageColor("plan")} attributes={TextAttributes.BOLD} wrapMode="none">
+              {`[1 PLAN ${NF.orchestrator}]`}
+            </text>
+            <text fg={connectorColor(0)} wrapMode="none">
+              {frame().connectors[0]}
+            </text>
+            <text fg={stageColor("code")} attributes={TextAttributes.BOLD} wrapMode="none">
+              {`[2 CODE ${NF.coder}]`}
+            </text>
+            <text fg={connectorColor(1)} wrapMode="none">
+              {frame().connectors[1]}
+            </text>
+            <text fg={stageColor("test")} attributes={TextAttributes.BOLD} wrapMode="none">
+              {`[3 TEST ${NF.check}]`}
+            </text>
+            <text fg={connectorColor(2)} wrapMode="none">
+              {frame().connectors[2]}
+            </text>
+            <text fg={stageColor("review")} attributes={TextAttributes.BOLD} wrapMode="none">
+              {`[4 REVIEW ${NF.spark}]`}
+            </text>
+          </box>
+          <Show when={props.showSubtitle !== false && availableWidth() >= 156}>
+            <text fg={theme.text.faint} wrapMode="none" flexShrink={1}>
+              {frame().loopCaption}
             </text>
           </Show>
         </box>
-      </Show>
-    </box>
+      </box>
+    </Show>
   )
 }
