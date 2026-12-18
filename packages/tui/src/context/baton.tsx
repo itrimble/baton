@@ -7,6 +7,7 @@ import { useClient } from "./client"
 import { useData } from "./data"
 import { useLocation } from "./location"
 import { useLocal } from "./local"
+import { useSessionTabs } from "./session-tabs"
 import { useStorage } from "./storage"
 import { useEvent } from "./event"
 import { useDialog } from "../ui/dialog"
@@ -145,6 +146,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
     const data = useData()
     const location = useLocation()
     const local = useLocal()
+    const sessionTabs = useSessionTabs()
     const storage = useStorage()
     const event = useEvent()
     const dialog = useDialog()
@@ -177,6 +179,16 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
 
     const workingDirectory = createMemo(() => location.current?.directory ?? data.location.default().directory)
     const availableModels = createMemo(() => data.location.model.list(location.ref) ?? [])
+
+    function activeBatonSessionIDs(extra?: string): string[] {
+      const ids = [state.orchestratorSessionID, state.coderSessionID, extra]
+      return [...new Set(ids.filter((id): id is string => Boolean(id && !id.startsWith("cli:"))))]
+    }
+
+    createEffect(() => {
+      sessionTabs.retain("baton", activeBatonSessionIDs())
+    })
+    onCleanup(() => sessionTabs.retain("baton", []))
 
     const [stats, setStats] = createStore<BatonLiveStats>(createInitialLiveStats(workingDirectory()))
     const [tailscalePeers, setTailscalePeers] = createSignal<TailscalePeer[]>([])
@@ -578,6 +590,9 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
           agent: preferredAgent,
           model: { providerID: model.providerID, id: model.modelID },
         })
+        // Retain before waiting on the HTTP response so the session.created echo cannot evict transcripts on Baton route.
+        setState(role === "orchestrator" ? "orchestratorSessionID" : "coderSessionID", created.id)
+        sessionTabs.retain("baton", activeBatonSessionIDs(created.id))
         await created.request
         if (role === "orchestrator") {
           await client.api.session
@@ -705,6 +720,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
           }
         }
 
+        sessionTabs.retain("baton", activeBatonSessionIDs(input.sessionID))
         const beforeCount = data.session.message.list(input.sessionID).length
         const completion = waitForExecution(input.sessionID, input.signal)
         await data.session.prompt({

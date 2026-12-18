@@ -37,8 +37,10 @@ import {
   computeComposerHeight,
   computeSplitGrow,
   formatAssistantDisplay,
+  formatToolCodePreview,
   formatToolSummary,
   type SplitBias,
+  type ToolPreviewLineKind,
   type ZoomTarget,
 } from "../../baton/format"
 import {
@@ -143,6 +145,7 @@ function MessageFeed(props: {
   accentColor: () => ReturnType<typeof useTheme>["text"]["base"]
   orchestratorAccent: () => ReturnType<typeof useTheme>["text"]["base"]
   showThinking: () => boolean
+  showCode: () => boolean
   onToggleThinking: () => void
   onOpenDiff: () => void
 }) {
@@ -153,6 +156,13 @@ function MessageFeed(props: {
   const messages = createMemo<readonly SessionMessageInfo[]>(() =>
     props.sessionID ? data.session.message.list(props.sessionID) : [],
   )
+
+  function previewLineColor(kind: ToolPreviewLineKind) {
+    if (kind === "add") return theme.diff.text.added
+    if (kind === "remove") return theme.diff.text.removed
+    if (kind === "meta") return theme.diff.text.hunkHeader
+    return theme.text.base
+  }
 
   return (
     <Show
@@ -230,23 +240,61 @@ function MessageFeed(props: {
                           <Match when={part.type === "tool"}>
                             {(() => {
                               if (part.type !== "tool") return null
-                              const info = formatToolSummary(part)
+                              const info = createMemo(() => formatToolSummary(part))
+                              const preview = createMemo(() =>
+                                props.showCode() ? formatToolCodePreview(part, 12) : undefined,
+                              )
                               const fg = () => {
-                                if (info.status === "error") return theme.text.feedback.error.base
-                                if (info.isFileEdit) return theme.text.action.primary.base
+                                const summary = info()
+                                if (summary.status === "error") return theme.text.feedback.error.base
+                                if (summary.isFileEdit) return theme.text.action.primary.base
                                 return theme.text.muted
                               }
                               const suffix = () => {
+                                const summary = info()
                                 const parts: string[] = []
-                                if (info.target) parts.push(info.target)
-                                if (info.durationLabel) parts.push(`(${info.durationLabel})`)
-                                if (info.status === "running") parts.push("…")
-                                if (info.status === "error") parts.push("[ERR]")
+                                if (summary.target) parts.push(summary.target)
+                                if (summary.durationLabel) parts.push(`(${summary.durationLabel})`)
+                                if (summary.status === "running" || summary.status === "streaming") parts.push("…")
+                                if (summary.status === "error") parts.push("[ERR]")
                                 return parts.length > 0 ? ` ${parts.join(" ")}` : ""
                               }
                               return (
-                                <box onMouseUp={() => (info.isFileEdit ? props.onOpenDiff() : undefined)}>
-                                  <text fg={fg()}>{`  ${info.icon} ${info.label}${suffix()}`}</text>
+                                <box
+                                  flexDirection="column"
+                                  onMouseUp={() => (info().isFileEdit ? props.onOpenDiff() : undefined)}
+                                >
+                                  <text fg={fg()}>{`  ${info().icon} ${info().label}${suffix()}`}</text>
+                                  <Show when={preview()}>
+                                    {(resolved) => (
+                                      <Show when={resolved().lines.length > 0}>
+                                        <box
+                                          border={["left"]}
+                                          customBorderChars={SplitBorder.customBorderChars}
+                                          borderColor={info().isFileEdit ? props.accentColor() : theme.border.base}
+                                          paddingLeft={1}
+                                          marginLeft={2}
+                                          flexDirection="column"
+                                        >
+                                          <Show when={resolved().header}>
+                                            {(header) => <text fg={theme.text.faint}>{header()}</text>}
+                                          </Show>
+                                          <For each={resolved().lines}>
+                                            {(line) => (
+                                              <text fg={previewLineColor(line.kind)} wrapMode="none">
+                                                {line.text}
+                                              </text>
+                                            )}
+                                          </For>
+                                          <Show when={resolved().truncatedCount > 0}>
+                                            <text fg={theme.text.faint}>
+                                              {`… +${resolved().truncatedCount} more lines · click for full diff`}
+                                            </text>
+                                          </Show>
+                                        </box>
+                                      </Show>
+                                    )}
+                                  </Show>
                                 </box>
                               )
                             })()}
@@ -383,6 +431,7 @@ export function BatonWorkspace() {
   const [drawerOpen, setDrawerOpen] = createSignal(dimensions().height >= 26)
   const [drawerTab, setDrawerTab] = createSignal<DrawerTab>("tasks")
   const [showThinking, setShowThinking] = createSignal(false)
+  const [showCode, setShowCode] = createSignal(true)
   const [zoomTarget, setZoomTarget] = createSignal<ZoomTarget>("none")
   const [splitBias, setSplitBias] = createSignal<SplitBias>("balanced")
   const [promptHistory, setPromptHistory] = createSignal<string[]>([])
@@ -479,6 +528,26 @@ export function BatonWorkspace() {
       setAnimTick((tick) => (tick + 1) % 10000)
       setNowMs(Date.now())
     }, 140)
+    onCleanup(() => clearInterval(timer))
+  })
+
+  // Auto-open the live diff drawer and poll git diff while the Local Coder is editing files.
+  let previousCoderPhase = baton.state.phase
+  createEffect(() => {
+    const phase = baton.state.phase
+    if (phase === "coding" && previousCoderPhase !== "coding") {
+      setDrawerTab("diff")
+      if (dimensions().height >= 26) setDrawerOpen(true)
+    }
+    previousCoderPhase = phase
+  })
+
+  createEffect(() => {
+    if (baton.state.phase !== "coding" && !coderBusy()) return
+    void baton.refreshDiff()
+    const timer = setInterval(() => {
+      void baton.refreshDiff()
+    }, 2500)
     onCleanup(() => clearInterval(timer))
   })
 
@@ -737,6 +806,10 @@ export function BatonWorkspace() {
       case "think":
       case "reasoning":
         setShowThinking((prev) => !prev)
+        return
+      case "code":
+      case "preview":
+        setShowCode((prev) => !prev)
         return
       case "keep":
       case "accept":
@@ -1287,6 +1360,7 @@ export function BatonWorkspace() {
                   accentColor={orchestratorAccent}
                   orchestratorAccent={orchestratorAccent}
                   showThinking={showThinking}
+                  showCode={showCode}
                   onToggleThinking={() => setShowThinking((v) => !v)}
                   onOpenDiff={openDiffDrawer}
                 />
@@ -1342,6 +1416,7 @@ export function BatonWorkspace() {
                   accentColor={coderAccent}
                   orchestratorAccent={orchestratorAccent}
                   showThinking={showThinking}
+                  showCode={showCode}
                   onToggleThinking={() => setShowThinking((v) => !v)}
                   onOpenDiff={openDiffDrawer}
                 />
@@ -1493,8 +1568,19 @@ export function BatonWorkspace() {
                   <PatchDiff
                     diff={baton.state.diff}
                     hunkFg={theme.diff.text.hunkHeader}
-                    lineNumberBg={theme.background.base}
                     view="unified"
+                    showLineNumbers={true}
+                    width="100%"
+                    fg={theme.text.base}
+                    addedBg={theme.diff.background.added}
+                    removedBg={theme.diff.background.removed}
+                    contextBg={theme.diff.background.context}
+                    addedSignColor={theme.diff.highlight.added}
+                    removedSignColor={theme.diff.highlight.removed}
+                    lineNumberFg={theme.diff.lineNumber.text}
+                    lineNumberBg={theme.diff.background.context}
+                    addedLineNumberBg={theme.diff.lineNumber.background.added}
+                    removedLineNumberBg={theme.diff.lineNumber.background.removed}
                   />
                 </Show>
               </Match>
@@ -1672,6 +1758,11 @@ export function BatonWorkspace() {
               </text>
             </box>
             <Show when={wide()}>
+              <box onMouseUp={() => setShowCode((prev) => !prev)}>
+                <text fg={showCode() ? theme.text.action.primary.base : theme.text.muted} wrapMode="none">
+                  {showCode() ? "[Code:ON]" : "[Code:OFF]"}
+                </text>
+              </box>
               <box onMouseUp={() => void baton.runReviewNow()}>
                 <text fg={theme.text.muted} wrapMode="none">[Ctrl+R Rev]</text>
               </box>

@@ -232,3 +232,27 @@ test("re-evicts an already excluded family when background turn events repopulat
     scope.dispose()
   }
 })
+
+test("retains concurrent keep sessions when current view is undefined (baton dual-pane route)", async () => {
+  const scope = setup({ keep: ["orch", "coder"], limit: 3 })
+  try {
+    scope.remember("orch")
+    scope.remember("coder")
+    scope.remember("other")
+    await scope.data.session.message.sync("orch")
+    await scope.data.session.message.sync("coder")
+    await scope.data.session.message.sync("other")
+
+    // Metadata updates for unrelated or kept sessions must not evict kept dual-pane sessions.
+    scope.remember("orch", undefined, 20)
+    scope.remember("coder", undefined, 21)
+    scope.remember("other", undefined, 22)
+
+    expect(scope.cached("orch")).toBe(true)
+    expect(scope.cached("coder")).toBe(true)
+    expect(scope.cached("other")).toBe(false)
+    expect(scope.evictions).toEqual(["other", "other"])
+  } finally {
+    scope.dispose()
+  }
+})
