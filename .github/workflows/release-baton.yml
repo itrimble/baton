@@ -12,7 +12,7 @@ on:
         default: "0.1.0-dev"
         type: string
       create_release:
-        description: Publish a GitHub Release with all built ZIPs and SHA256SUMS.txt
+        description: Publish a GitHub Release with all built archives and SHA256SUMS.txt
         required: false
         default: false
         type: boolean
@@ -23,15 +23,19 @@ permissions:
 jobs:
   build-binaries:
     name: Build / ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, target: darwin-arm64 }
-          - { os: ubuntu-latest, target: linux-x64 }
-          - { os: ubuntu-24.04-arm, target: linux-arm64 }
+          - { os: macos-latest, target: darwin-arm64, exe: baton, archive: baton-darwin-arm64.tar.gz }
+          - { os: ubuntu-latest, target: linux-x64, exe: baton, archive: baton-linux-x64.tar.gz }
+          - { os: ubuntu-24.04-arm, target: linux-arm64, exe: baton, archive: baton-linux-arm64.tar.gz }
+          - { os: windows-latest, target: windows-x64, exe: baton.exe, archive: baton-windows-x64.zip }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,9 +61,9 @@ jobs:
         run: bun run script/build.ts --single --skip-web-ui --skip-install --binary=baton --outdir=../../dist/baton-build
 
       - name: Smoke-test compiled binary
-        run: ./dist/baton-build/cli-${{ matrix.target }}/bin/baton --help
+        run: ./dist/baton-build/cli-${{ matrix.target }}/bin/${{ matrix.exe }} --help
 
-      - name: Package Gumroad supporter & pro bundles
+      - name: Package standalone & Gumroad bundles
         env:
           TARGET: ${{ matrix.target }}
           SKIP_ART: "1"
@@ -69,6 +73,7 @@ jobs:
         with:
           name: baton-kit-${{ matrix.target }}
           path: |
+            dist/gumroad/${{ matrix.archive }}
             dist/gumroad/baton-supporter-${{ matrix.target }}.zip
             dist/gumroad/baton-pro-cluster-pack-${{ matrix.target }}.zip
           if-no-files-found: error
@@ -125,7 +130,7 @@ jobs:
       - name: Generate unified SHA256SUMS.txt
         working-directory: release
         run: |
-          sha256sum *.zip > SHA256SUMS.txt
+          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           ls -lh
 
@@ -146,17 +151,24 @@ jobs:
           cat > release/NOTES.md <<EOF
           ## Baton ${TAG} — Portable Binaries & Gumroad Launch Kit
 
+          ### Standalone Single-File Binaries
+          - **macOS (Apple Silicon):** \`baton-darwin-arm64.tar.gz\`
+          - **Linux (x64):** \`baton-linux-x64.tar.gz\`
+          - **Linux (arm64):** \`baton-linux-arm64.tar.gz\`
+          - **Windows (x64):** \`baton-windows-x64.zip\`
+
+          ### Tiered Bundles
           - **Free Starter** (\`baton-free-starter.zip\`): zero-dependency \`baton.pyz\` CLI + Quickstart
-          - **Supporter Edition** (\`baton-supporter-{darwin-arm64,linux-x64,linux-arm64}.zip\`): single-file compiled \`baton\` TUI binary + \`install-local.sh\`
+          - **Supporter Edition** (\`baton-supporter-{darwin-arm64,linux-x64,linux-arm64,windows-x64}.zip\`): single-file compiled \`baton\` TUI binary + installer script
           - **Pro Cluster Pack** (\`baton-pro-cluster-pack-*.zip\`): Supporter binary + 384k KV \`llama.cpp\`, cluster env, and \`systemd\` templates
           - **Gumroad Media Kit** (\`baton-gumroad-media.zip\`): \`1280x720\` cover, \`600x600\` thumbnail, 30s jazz showcase MP4, gallery screenshots, and \`GUMROAD.md\`
 
           Website: https://baton.remnantsecurity.com/
           EOF
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" release/*.zip release/SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" release/*.tar.gz release/*.zip release/SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" release/*.zip release/SHA256SUMS.txt \
+            gh release create "$TAG" release/*.tar.gz release/*.zip release/SHA256SUMS.txt \
               --title "Baton $TAG" \
               --notes-file release/NOTES.md \
               --repo "$GITHUB_REPOSITORY"
