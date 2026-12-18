@@ -4,7 +4,7 @@ import type { SessionMessageInfo } from "@opencode/client"
 import { useBaton } from "../../context/baton"
 import { useData } from "../../context/data"
 import { useLocation } from "../../context/location"
-import { useTheme } from "../../context/theme"
+import { useTheme, useThemes } from "../../context/theme"
 import { useRoute } from "../../context/route"
 import { useDialog } from "../../ui/dialog"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
@@ -70,8 +70,33 @@ function formatModel(model: ModelSelection | null, maxLen = 36): string {
   return `${full.slice(0, Math.max(8, maxLen - 1))}…`
 }
 
+function BatonMarkdown(props: {
+  content: string
+  streaming?: boolean
+  muted?: boolean
+}) {
+  const theme = useTheme()
+  const themes = useThemes()
+  const trimmed = () => props.content.trim()
+  return (
+    <Show when={trimmed().length > 0}>
+      {/* Apply content before streaming so completion keeps the final tokens. */}
+      <markdown
+        syntaxStyle={themes.currentSyntax()}
+        content={trimmed()}
+        streaming={Boolean(props.streaming)}
+        tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
+        conceal={true}
+        fg={props.muted ? theme.text.muted : theme.markdown.text}
+        bg={theme.background.base}
+      />
+    </Show>
+  )
+}
+
 function BatonAssistantBlock(props: {
   text: string
+  streaming?: boolean
   orchestratorAccent: () => ReturnType<typeof useTheme>["text"]["base"]
 }) {
   const theme = useTheme()
@@ -86,7 +111,7 @@ function BatonAssistantBlock(props: {
   return (
     <box flexDirection="column" gap={0}>
       <Show when={parsed().body.length > 0}>
-        <text fg={theme.text.base}>{parsed().body}</text>
+        <BatonMarkdown content={parsed().body} streaming={props.streaming} />
       </Show>
       <Show when={parsed().pendingBlock === "tasks"}>
         <text fg={theme.text.muted}>{`${NF.skill} Updating task plan…`}</text>
@@ -129,7 +154,7 @@ function BatonAssistantBlock(props: {
               {`${NF.spark} Verdict: ${verdict().decision.toUpperCase()} — ${verdict().summary}`}
             </text>
             <Show when={verdict().feedback.length > 0}>
-              <text fg={theme.text.muted}>{verdict().feedback}</text>
+              <BatonMarkdown content={verdict().feedback} streaming={false} muted={true} />
             </Show>
           </box>
         )}
@@ -205,7 +230,7 @@ function MessageFeed(props: {
                     <text fg={theme.text.muted} attributes={TextAttributes.BOLD}>
                       PROMPT
                     </text>
-                    <text fg={theme.text.base}>{msg.type === "user" ? msg.text : ""}</text>
+                    <BatonMarkdown content={msg.type === "user" ? msg.text : ""} />
                   </box>
                 </Match>
                 <Match when={msg.type === "assistant"}>
@@ -214,7 +239,7 @@ function MessageFeed(props: {
                       {(part) => (
                         <Switch>
                           <Match when={part.type === "reasoning" && part.text.trim().length > 0}>
-                            <box onMouseUp={props.onToggleThinking}>
+                            <box flexDirection="column" onMouseUp={props.onToggleThinking}>
                               <Show
                                 when={props.showThinking()}
                                 fallback={
@@ -225,15 +250,26 @@ function MessageFeed(props: {
                                   </text>
                                 }
                               >
-                                <text fg={theme.text.faint}>
-                                  {part.type === "reasoning" ? `▾ Thinking:\n${part.text}` : ""}
-                                </text>
+                                <box flexDirection="column" gap={0}>
+                                  <text fg={theme.text.faint}>▾ Thinking:</text>
+                                  <BatonMarkdown
+                                    content={part.type === "reasoning" ? part.text : ""}
+                                    streaming={
+                                      part.type === "reasoning" &&
+                                      part.time?.completed === undefined &&
+                                      msg.type === "assistant" &&
+                                      msg.time.completed === undefined
+                                    }
+                                    muted={true}
+                                  />
+                                </box>
                               </Show>
                             </box>
                           </Match>
                           <Match when={part.type === "text" && part.text.trim().length > 0}>
                             <BatonAssistantBlock
                               text={part.type === "text" ? part.text : ""}
+                              streaming={msg.type === "assistant" && msg.time.completed === undefined}
                               orchestratorAccent={props.orchestratorAccent}
                             />
                           </Match>
@@ -377,13 +413,17 @@ function CliMessageFeed(props: {
                     <text fg={theme.text.muted} attributes={TextAttributes.BOLD}>
                       PROMPT
                     </text>
-                    <text fg={theme.text.base}>{msg.text}</text>
+                    <BatonMarkdown content={msg.text} />
                   </box>
                 </Match>
                 <Match when={msg.role === "assistant"}>
                   <box flexDirection="column" gap={0}>
                     <Show when={msg.text.trim().length > 0}>
-                      <BatonAssistantBlock text={msg.text} orchestratorAccent={props.orchestratorAccent} />
+                      <BatonAssistantBlock
+                        text={msg.text}
+                        streaming={Boolean(msg.streaming)}
+                        orchestratorAccent={props.orchestratorAccent}
+                      />
                     </Show>
                     <Show when={msg.streaming && msg.text.trim().length === 0}>
                       <text fg={theme.text.muted}>Running mcode exec…</text>
