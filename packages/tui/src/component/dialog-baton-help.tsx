@@ -23,6 +23,8 @@ const HOTKEYS: readonly { key: string; label: string }[] = [
   { key: "Ctrl+D", label: "Toggle shared state drawer" },
   { key: "Ctrl+R / Ctrl+T", label: "Run Orchestrator review / Run tests" },
   { key: "Tab", label: "Cycle input mode (or complete /cmd)" },
+  { key: "Up / Down", label: "Browse persistent prompt history" },
+  { key: "PgUp / Shift+↑↓", label: "Scroll active pane up / down" },
 ]
 
 export function DialogBatonHelp() {
