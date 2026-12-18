@@ -540,7 +540,7 @@ export function BatonWorkspace() {
   let textarea: TextareaRenderable | undefined
   let orchScroll: ScrollBoxRenderable | undefined
   let coderScroll: ScrollBoxRenderable | undefined
-  let applyingHistory = false
+  let lastHistoryText: string | undefined
   const history = usePromptHistory(() => ({ ...emptyPrompt(), text: inputText() }))
   onCleanup(() => setTextareaTarget(undefined))
 
@@ -1289,6 +1289,15 @@ export function BatonWorkspace() {
     ],
   }))
 
+  function applyHistoryText(text: string) {
+    if (!textarea || textarea.isDestroyed) return
+    lastHistoryText = text
+    textarea.setText(text)
+    textarea.gotoLineEnd()
+    setInputText(text)
+    setSlashDismissed(true)
+  }
+
   Keymap.createLayer(() => ({
     target: textareaTarget,
     enabled: () =>
@@ -1308,12 +1317,7 @@ export function BatonWorkspace() {
           }
           const item = history.move(-1, textarea.plainText)
           if (!item) return false
-          applyingHistory = true
-          textarea.setText(item.text)
-          textarea.gotoLineEnd()
-          setInputText(item.text)
-          setSlashDismissed(true)
-          applyingHistory = false
+          applyHistoryText(item.text)
         },
       },
       {
@@ -1330,12 +1334,7 @@ export function BatonWorkspace() {
           }
           const item = history.move(1, textarea.plainText)
           if (!item) return false
-          applyingHistory = true
-          textarea.setText(item.text)
-          textarea.gotoLineEnd()
-          setInputText(item.text)
-          setSlashDismissed(true)
-          applyingHistory = false
+          applyHistoryText(item.text)
         },
       },
     ],
@@ -2064,9 +2063,14 @@ export function BatonWorkspace() {
             }}
             onContentChange={() => {
               if (!textarea || textarea.isDestroyed) return
-              if (!applyingHistory) history.reset()
-              setInputText(textarea.plainText)
-              setSlashDismissed(false)
+              const value = textarea.plainText
+              const fromHistory = lastHistoryText !== undefined && value === lastHistoryText
+              if (!fromHistory) {
+                lastHistoryText = undefined
+                history.reset()
+              }
+              setInputText(value)
+              setSlashDismissed(fromHistory)
               setSlashIndex(0)
             }}
             onSubmit={() => {
