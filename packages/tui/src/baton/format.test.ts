@@ -250,5 +250,9 @@ llamacpp:requests_processing 1
 
     expect(filterSlashCommands("/zoo", 5).map((cmd) => cmd.name)).toContain("zoom")
     expect(filterSlashCommands("/spl", 5).map((cmd) => cmd.name)).toContain("split")
+    expect(resolveSlashCommand("exit")?.name).toBe("exit")
+    expect(resolveSlashCommand("quit")?.name).toBe("exit")
+    expect(resolveSlashCommand("q")?.name).toBe("exit")
+    expect(filterSlashCommands("/qu", 5).map((cmd) => cmd.name)).toContain("exit")
   })
 })
