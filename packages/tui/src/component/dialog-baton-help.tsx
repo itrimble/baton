@@ -16,6 +16,7 @@ const CATEGORIES: readonly BatonSlashCategory[] = [
 const HOTKEYS: readonly { key: string; label: string }[] = [
   { key: "Ctrl+O", label: "Pick Cloud Orchestrator model" },
   { key: "Ctrl+K", label: "Pick Local Coder model" },
+  { key: "Ctrl+M", label: "Switch remote / Tailscale / local machine" },
   { key: "Ctrl+U", label: "Open Subscriptions & signed-in CLIs" },
   { key: "Ctrl+G", label: "Open Live Telemetry & cluster stats" },
   { key: "Ctrl+I", label: "Import global skills, plugins & settings" },

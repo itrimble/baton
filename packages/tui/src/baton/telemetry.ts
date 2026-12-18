@@ -177,20 +177,20 @@ export function formatContextKi(tokens?: number) {
   return String(Math.round(tokens))
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
+export function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
   return value as Record<string, unknown>
 }
 
-function asNumber(value: unknown): number | undefined {
+export function asNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined
 }
 
-function asString(value: unknown): string | undefined {
+export function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined
 }
 
-function asBoolean(value: unknown): boolean | undefined {
+export function asBoolean(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined
 }
 
@@ -312,7 +312,17 @@ export async function pollLabRouterHealth(url = defaultLabRouterHealthUrl(), tim
     .finally(() => clearTimeout(timer))
 }
 
-export function selectActiveHost(snapshot: LabRouterSnapshot, modelID?: string) {
+export function selectActiveHost(snapshot: LabRouterSnapshot, modelID?: string, preferredHost?: string) {
+  if (preferredHost) {
+    const needle = preferredHost.trim().toLowerCase()
+    const preferred = snapshot.hosts.find((host) => host.name.toLowerCase() === needle)
+    if (preferred) {
+      return {
+        host: preferred,
+        model: snapshot.models.find((m) => m.host === preferred.name),
+      }
+    }
+  }
   if (modelID) {
     const matchedModel = snapshot.models.find(
       (model) => model.id === modelID || modelID.endsWith(`/${model.id}`) || model.id.includes(modelID),

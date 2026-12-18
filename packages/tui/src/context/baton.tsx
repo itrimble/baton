@@ -1,4 +1,4 @@
-import { createEffect, createMemo, onCleanup, untrack, useContext } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, untrack, useContext } from "solid-js"
 import { createStore } from "solid-js/store"
 import path from "path"
 import type { SessionMessageInfo } from "@opencode/client"
@@ -12,8 +12,24 @@ import { useEvent } from "./event"
 import { useDialog } from "../ui/dialog"
 import { useToast } from "../ui/toast"
 import { DialogBatonModel } from "../component/dialog-baton-model"
+import { DialogBatonMachines } from "../component/dialog-baton-machines"
 import { captureWorkingDiff, revertTrackedWorkingDiff, runTestCommand } from "../baton/git"
 import { BatonHandoffController, type HandoffDriver, type HandoffRole } from "../baton/handoff"
+import {
+  discoverTailscalePeers,
+  matchMachineQuery,
+  mergeMachines,
+  normalizeOpenAiBaseUrl,
+  probeMachineEndpoints,
+  readConfiguredLocalProviders,
+  slugifyMachineId,
+  upsertOpenCodeRemoteProvider,
+  type BatonMachine,
+  type ConfiguredProviderInfo,
+  type ProbedEndpoint,
+  type SavedRemoteMachine,
+  type TailscalePeer,
+} from "../baton/machines"
 import { getCliHarnessId, isCliHarnessModel, runCliHarnessExec } from "../baton/subscriptions"
 import {
   createInitialLiveStats,
@@ -52,6 +68,8 @@ type PersistedBatonConfig = {
   coderModel?: ModelSelection | null
   testCommand?: string
   maxRounds?: number
+  activeMachineId?: string | null
+  customMachines?: SavedRemoteMachine[]
 }
 
 const LOCAL_PROVIDER_HINTS = [
@@ -161,6 +179,33 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
     const availableModels = createMemo(() => data.location.model.list(location.ref) ?? [])
 
     const [stats, setStats] = createStore<BatonLiveStats>(createInitialLiveStats(workingDirectory()))
+    const [tailscalePeers, setTailscalePeers] = createSignal<TailscalePeer[]>([])
+    const [tailscaleAvailable, setTailscaleAvailable] = createSignal(false)
+    const [configuredProviders, setConfiguredProviders] = createSignal<ConfiguredProviderInfo[]>(
+      readConfiguredLocalProviders(),
+    )
+    const [customMachines, setCustomMachines] = createSignal<SavedRemoteMachine[]>(persisted.customMachines ?? [])
+    const [activeMachineId, setActiveMachineId] = createSignal<string | null>(persisted.activeMachineId ?? null)
+    const [probedEndpoints, setProbedEndpoints] = createSignal<ReadonlyMap<string, readonly ProbedEndpoint[]>>(new Map())
+    const [machinesScanning, setMachinesScanning] = createSignal(false)
+
+    const machines = createMemo(() =>
+      mergeMachines({
+        tailscalePeers: tailscalePeers(),
+        labRouter: stats.labRouter,
+        configuredProviders: configuredProviders(),
+        customMachines: customMachines(),
+        localHostname: stats.hostname,
+        probedEndpoints: probedEndpoints(),
+      }),
+    )
+
+    const activeMachine = createMemo(() => {
+      const id = activeMachineId()
+      if (!id) return undefined
+      return machines().find((machine) => machine.id === id)
+    })
+
     const [transition, setTransition] = createStore<BatonTransitionState>({
       kind: "none",
       label: "",
@@ -244,7 +289,8 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       setStats("labRouter", snapshot)
       const coder = untrack(() => state.coderModel)
       if (!coder) return
-      const active = selectActiveHost(snapshot, coder.modelID)
+      const preferred = untrack(() => activeMachine()?.name ?? activeMachineId() ?? undefined)
+      const active = selectActiveHost(snapshot, coder.modelID, preferred)
       if (active.model?.quant) {
         setStats("coder", "quant", active.model.quant)
       }
@@ -252,6 +298,31 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
         setStats("coder", "evalTps", active.host.tps)
       }
     }
+
+    async function probeMachine(machine: BatonMachine): Promise<ProbedEndpoint[]> {
+      const found = await probeMachineEndpoints(machine.address, { customBaseURL: machine.baseURL })
+      setProbedEndpoints((prev) => {
+        const next = new Map(prev)
+        next.set(machine.id, found)
+        return next
+      })
+      return found
+    }
+
+    async function refreshMachines(options?: { probeTargets?: boolean }) {
+      setMachinesScanning(true)
+      setConfiguredProviders(readConfiguredLocalProviders())
+      const [ts] = await Promise.all([discoverTailscalePeers(), refreshTelemetry()])
+      setTailscaleAvailable(ts.available)
+      setTailscalePeers(ts.peers)
+      if (options?.probeTargets) {
+        const targets = untrack(() => machines()).filter((m) => m.online)
+        await Promise.all(targets.map((machine) => probeMachine(machine)))
+      }
+      setMachinesScanning(false)
+    }
+
+    void refreshMachines()
 
     let telemetryDisposed = false
     let telemetryTimer: ReturnType<typeof setTimeout> | undefined
@@ -745,11 +816,189 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       }).catch(() => {})
     }
 
+    function syncProviderCatalog() {
+      data.location.provider.invalidate(location.ref)
+      return Promise.all([
+        data.location.model.sync(location.ref).catch(() => {}),
+        data.location.provider.sync(location.ref).catch(() => {}),
+      ])
+    }
+
+    function selectModelForRole(role: HandoffRole, model: ModelSelection) {
+      if (role === "orchestrator") {
+        setOrchestratorModel(model)
+        return
+      }
+      setCoderModel(model)
+    }
+
+    async function addCustomMachine(input: { name?: string; baseURL: string }): Promise<{
+      ok: boolean
+      machine?: BatonMachine
+      message: string
+    }> {
+      const normalized = normalizeOpenAiBaseUrl(input.baseURL)
+      if (!normalized || !URL.canParse(normalized)) {
+        const msg = "Enter a valid host:port or http(s) URL (for example strix1:8080 or http://100.120.153.82:11434)"
+        toast.show({ variant: "warning", message: msg })
+        return { ok: false, message: msg }
+      }
+      const parsedUrl = new URL(normalized)
+      const name = input.name?.trim() || parsedUrl.hostname
+      const id = slugifyMachineId(`custom-${name}-${parsedUrl.port || "80"}`)
+      const providerID = `baton-${id}`
+      const probed = await probeMachineEndpoints(parsedUrl.hostname, { customBaseURL: normalized })
+      const exactEndpoint = probed.find((ep) => ep.url === normalized) ?? probed[0]
+      const models = exactEndpoint?.models ?? []
+
+      upsertOpenCodeRemoteProvider({
+        providerID,
+        name: `${name} (${parsedUrl.hostname})`,
+        baseURL: normalized,
+        models,
+      })
+      setConfiguredProviders(readConfiguredLocalProviders())
+      void syncProviderCatalog()
+
+      const entry: SavedRemoteMachine = {
+        id,
+        name,
+        baseURL: normalized,
+        providerID,
+        defaultModel: models[0],
+      }
+      setCustomMachines((prev) => {
+        const next = [...prev.filter((item) => item.id !== id && item.baseURL !== normalized), entry]
+        void updatePersisted((draft) => {
+          draft.customMachines = next
+        }).catch(() => {})
+        return next
+      })
+      setProbedEndpoints((prev) => {
+        const next = new Map(prev)
+        next.set(id, probed)
+        return next
+      })
+      const created = machines().find((m) => m.id === id)
+      return {
+        ok: true,
+        machine: created,
+        message: `Saved ${name} (${normalized})`,
+      }
+    }
+
+    function removeCustomMachine(id: string) {
+      setCustomMachines((prev) => {
+        const next = prev.filter((item) => item.id !== id)
+        void updatePersisted((draft) => {
+          draft.customMachines = next
+          if (draft.activeMachineId === id) draft.activeMachineId = null
+        }).catch(() => {})
+        return next
+      })
+      if (activeMachineId() === id) setActiveMachineId(null)
+    }
+
+    async function switchMachine(
+      target: BatonMachine | string,
+      options?: { role?: HandoffRole; modelID?: string },
+    ): Promise<{ ok: boolean; message: string }> {
+      const role = options?.role ?? "coder"
+      let machine = typeof target === "string" ? matchMachineQuery(machines(), target) : target
+
+      if (!machine && typeof target === "string") {
+        const looksLikeEndpoint = target.includes(":") || target.includes("://") || target.includes(".")
+        if (looksLikeEndpoint) {
+          const added = await addCustomMachine({ baseURL: target })
+          if (!added.ok || !added.machine) return { ok: false, message: added.message }
+          machine = added.machine
+        }
+      }
+
+      if (!machine) {
+        const msg = `No machine found matching "${String(target)}"`
+        toast.show({ variant: "warning", message: msg })
+        return { ok: false, message: msg }
+      }
+
+      setActiveMachineId(machine.id)
+      void updatePersisted((draft) => {
+        draft.activeMachineId = machine.id
+      }).catch(() => {})
+
+      let endpoints = machine.endpoints
+      const isClusterProvider = machine.sources.includes("lab-router") && machine.providerID === "lab"
+      if (endpoints.length === 0 && !isClusterProvider && machine.online) {
+        endpoints = await probeMachine(machine)
+      }
+
+      const bestDirect =
+        endpoints.find((ep) => ep.reachable && ep.models.length > 0) ?? endpoints.find((ep) => ep.reachable)
+
+      let providerID = machine.providerID
+      let modelID = options?.modelID
+
+      if (!providerID && bestDirect) {
+        providerID = `baton-${machine.id}`
+        upsertOpenCodeRemoteProvider({
+          providerID,
+          name: `${machine.name} (${bestDirect.engine})`,
+          baseURL: bestDirect.url,
+          models: bestDirect.models,
+        })
+        setConfiguredProviders(readConfiguredLocalProviders())
+        await syncProviderCatalog()
+        modelID = modelID ?? bestDirect.models[0]
+      } else if (providerID) {
+        const existingCfg = configuredProviders().find((item) => item.id === providerID)
+        if (!existingCfg && (bestDirect?.url || machine.baseURL)) {
+          upsertOpenCodeRemoteProvider({
+            providerID,
+            name: machine.name,
+            baseURL: bestDirect?.url ?? machine.baseURL ?? "",
+            models: bestDirect?.models ?? machine.models,
+          })
+          setConfiguredProviders(readConfiguredLocalProviders())
+          await syncProviderCatalog()
+        }
+        modelID =
+          modelID ??
+          machine.models[0] ??
+          bestDirect?.models[0] ??
+          availableModels().find((item) => item.providerID === providerID && item.status !== "deprecated")?.id
+      }
+
+      void refreshTelemetry()
+
+      if (providerID && modelID) {
+        selectModelForRole(role, { providerID, modelID })
+        pulseTransition(
+          "model",
+          `Host -> ${machine.name} (${modelID})`,
+          role === "orchestrator" ? "to-orch" : "to-coder",
+          2400,
+        )
+        const msg = `Switched ${role === "orchestrator" ? "Orchestrator" : "Coder"} to ${machine.name} (${providerID}/${modelID})`
+        toast.show({ variant: "success", message: msg })
+        return { ok: true, message: msg }
+      }
+
+      pulseTransition("model", `Pinned -> ${machine.name}`, "pulse", 2200)
+      const msg = machine.online
+        ? `Pinned ${machine.name} (${machine.address}) — no open LLM server responded on ports 11434/8080/8000/1234/18150. Run /machines ${machine.name}:<port> for a custom port.`
+        : `${machine.name} appears offline on Tailscale`
+      toast.show({ variant: "warning", message: msg })
+      return { ok: false, message: msg }
+    }
+
     function openModelPicker(role: HandoffRole) {
       dialog.replace(() => (
         <DialogBatonModel
           role={role}
           current={role === "orchestrator" ? state.orchestratorModel : state.coderModel}
+          onOpenMachines={(): void => {
+            dialog.replace(() => <DialogBatonMachines baton={api} role={role} />)
+          }}
           onSelect={(model) => {
             if (role === "orchestrator") setOrchestratorModel(model)
             else setCoderModel(model)
@@ -781,14 +1030,26 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       void controller.refreshDiff().catch(() => {})
     }
 
-    return {
+    const api = {
       state,
       stats,
       transition,
+      machines,
+      activeMachine,
+      tailscaleAvailable,
+      machinesScanning,
       workingDirectory,
       isRunning: () => controller.isRunning(),
       pulseTransition,
       refreshTelemetry,
+      refreshMachines,
+      probeMachine,
+      switchMachine,
+      addCustomMachine,
+      removeCustomMachine,
+      openMachinePicker(role: HandoffRole = "coder"): void {
+        dialog.replace(() => <DialogBatonMachines baton={api} role={role} />)
+      },
       syncSkills: () => data.location.skill.sync(location.ref).catch(() => {}),
       setOrchestratorModel,
       setCoderModel,
@@ -847,6 +1108,8 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
         toast.show({ variant: "info", message: "Baton handoff aborted" })
       },
     }
+
+    return api
   },
 })
 

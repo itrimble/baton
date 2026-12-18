@@ -14,6 +14,7 @@ export function DialogBatonModel(props: {
   role: "orchestrator" | "coder"
   current: ModelSelection | null
   onSelect: (model: ModelSelection) => void
+  onOpenMachines?: () => void
 }) {
   const dialog = useDialog()
   const data = useData()
@@ -88,6 +89,16 @@ export function DialogBatonModel(props: {
       skipFilter
       onFilter={setQuery}
       actions={[
+        ...(props.onOpenMachines
+          ? [
+              {
+                command: "model.dialog.machines",
+                title: "Switch machine / Tailscale host",
+                selection: "none" as const,
+                onTrigger: () => props.onOpenMachines?.(),
+              },
+            ]
+          : []),
         {
           command: "model.dialog.provider",
           title: "Connect subscription / provider",
