@@ -9,6 +9,9 @@ export type RoleLiveTiming = {
   promptTokens?: number
   outputTokens?: number
   reasoningTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  cacheHitPct?: number
   durationMs?: number
   modelLabel?: string
   quant?: string
@@ -20,25 +23,56 @@ export type LabHostTelemetry = {
   name: string
   online: boolean
   mode?: string
+  lock?: string
+  bench?: string[]
+  loading?: string[]
+  rpcWorker?: string
   dailyModel?: string
   tps?: number
   activeCount: number
+  tokensInFlight?: number
+  samples?: number
   kvPoolTokens?: number
   kvFreeTokens?: number
   kvUsedTokens?: number
   kvUsedPct?: number
   gttTotalBytes?: number
   gttUsedBytes?: number
+  gttFreeBytes?: number
   gttUsedPct?: number
+}
+
+export type LabModelStatus = "working" | "ready" | "loading" | "loadable" | "unavailable"
+
+export type LabModelRecipe = {
+  temperature?: number
+  topP?: number
+  topK?: number
+  minP?: number
+  reasoningEffort?: string
+  maxTokensDefault?: number
+  source?: string
 }
 
 export type LabActiveModel = {
   id: string
   host: string
+  hosts?: string[]
+  port?: number
   ctx?: number
   engine?: string
+  vision?: boolean
   busy?: boolean
+  status?: LabModelStatus
   quant?: string
+  recipe?: LabModelRecipe
+}
+
+export type LabInFlightEntry = {
+  id?: string
+  model?: string
+  host?: string
+  client?: string
 }
 
 export type LabRouterSnapshot = {
@@ -46,9 +80,32 @@ export type LabRouterSnapshot = {
   url: string
   fetchedAt: number
   inFlightCount: number
+  inFlightDetails: LabInFlightEntry[]
+  loadingModels: string[]
+  coordinator?: {
+    host?: string
+    mode?: string
+    healthy?: boolean
+  }
   hosts: LabHostTelemetry[]
   models: LabActiveModel[]
+  catalogModels: LabActiveModel[]
   error?: string
+}
+
+export type BatonRequestRecord = {
+  timestamp: number
+  role: "orchestrator" | "coder"
+  modelLabel: string
+  ttftMs?: number
+  durationMs?: number
+  promptTokens: number
+  outputTokens: number
+  reasoningTokens: number
+  evalTps?: number
+  prefillTps?: number
+  cacheHitPct?: number
+  finish?: string
 }
 
 export type BatonLiveStats = {
@@ -58,11 +115,14 @@ export type BatonLiveStats = {
   orchestrator: RoleLiveTiming
   coder: RoleLiveTiming
   labRouter: LabRouterSnapshot
+  recentRequests: BatonRequestRecord[]
   sessionTotals: {
     turns: number
     inputTokens: number
     outputTokens: number
     reasoningTokens: number
+    cacheReadTokens: number
+    cacheWriteTokens: number
     costUsd: number
   }
 }
@@ -88,14 +148,20 @@ export function createInitialLiveStats(workingDirectory: string): BatonLiveStats
       url: defaultLabRouterHealthUrl(),
       fetchedAt: 0,
       inFlightCount: 0,
+      inFlightDetails: [],
+      loadingModels: [],
       hosts: [],
       models: [],
+      catalogModels: [],
     },
+    recentRequests: [],
     sessionTotals: {
       turns: 0,
       inputTokens: 0,
       outputTokens: 0,
       reasoningTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
       costUsd: 0,
     },
   }
@@ -177,6 +243,49 @@ export function formatContextKi(tokens?: number) {
   return String(Math.round(tokens))
 }
 
+/** Renders a shaded block meter bar respecting BATON_ASCII=1. */
+export function renderMeterBar(percent?: number, width = 18): string {
+  const safeWidth = Math.max(4, Math.round(width))
+  const ascii = process.env.BATON_ASCII === "1"
+  const filledChar = ascii ? "#" : "█"
+  const emptyChar = ascii ? "-" : "░"
+  if (percent === undefined || !Number.isFinite(percent)) {
+    return emptyChar.repeat(safeWidth)
+  }
+  const clamped = Math.max(0, Math.min(100, percent))
+  const filled = Math.round((clamped / 100) * safeWidth)
+  return `${filledChar.repeat(filled)}${emptyChar.repeat(safeWidth - filled)}`
+}
+
+/** Computes the median of positive finite throughput samples. */
+export function computeMedian(samples: readonly number[]): number | undefined {
+  const sorted = samples.filter((value) => Number.isFinite(value) && value > 0).toSorted((a, b) => a - b)
+  if (sorted.length === 0) return undefined
+  const mid = Math.floor(sorted.length / 2)
+  if (sorted.length % 2 === 1) return sorted[mid]
+  const low = sorted[mid - 1]
+  const high = sorted[mid]
+  return low !== undefined && high !== undefined ? (low + high) / 2 : sorted[mid]
+}
+
+export function formatClockTime(timestamp: number): string {
+  const date = new Date(timestamp)
+  const hh = String(date.getHours()).padStart(2, "0")
+  const mm = String(date.getMinutes()).padStart(2, "0")
+  const ss = String(date.getSeconds()).padStart(2, "0")
+  return `${hh}:${mm}:${ss}`
+}
+
+export function formatDurationCompact(ms?: number): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "--"
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  const seconds = ms / 1000
+  if (seconds < 60) return `${seconds.toFixed(1)}s`
+  const mins = Math.floor(seconds / 60)
+  const rem = Math.round(seconds % 60)
+  return `${mins}m${String(rem).padStart(2, "0")}s`
+}
+
 export function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
   return value as Record<string, unknown>
@@ -194,6 +303,82 @@ export function asBoolean(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined
 }
 
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+}
+
+function normalizeModelStatus(raw: string | undefined, busy?: boolean): LabModelStatus | undefined {
+  if (busy) return "working"
+  const clean = raw?.trim().toLowerCase()
+  if (clean === "working" || clean === "busy") return "working"
+  if (clean === "running" || clean === "ready" || clean === "loaded") return "ready"
+  if (clean === "loading") return "loading"
+  if (clean === "loadable") return "loadable"
+  if (clean === "unavailable" || clean === "stopped") return "unavailable"
+  return undefined
+}
+
+function extractEngineLabel(ownedBy: string | undefined): string | undefined {
+  if (!ownedBy) return undefined
+  const paren = /\(([^)]+)\)/.exec(ownedBy)
+  if (paren?.[1]) return paren[1].trim()
+  return ownedBy.trim() || undefined
+}
+
+function parseRecipe(raw: unknown): LabModelRecipe | undefined {
+  const recipe = asRecord(raw)
+  if (!recipe) return undefined
+  const sampling = asRecord(recipe.sampling)
+  const parsed: LabModelRecipe = {
+    temperature: asNumber(sampling?.temperature),
+    topP: asNumber(sampling?.top_p),
+    topK: asNumber(sampling?.top_k),
+    minP: asNumber(sampling?.min_p),
+    reasoningEffort: asString(recipe.reasoning_effort),
+    maxTokensDefault: asNumber(recipe.max_tokens_default),
+    source: asString(recipe.source),
+  }
+  const hasAny =
+    parsed.temperature !== undefined ||
+    parsed.topP !== undefined ||
+    parsed.topK !== undefined ||
+    parsed.minP !== undefined ||
+    parsed.reasoningEffort !== undefined ||
+    parsed.maxTokensDefault !== undefined
+  return hasAny ? parsed : undefined
+}
+
+/** Parses `/v1/models` responses from lab-router to extract status, hosts, vision, and sampling recipes. */
+export function parseLabRouterModels(payload: unknown): LabActiveModel[] {
+  const root = asRecord(payload)
+  if (!root || !Array.isArray(root.data)) return []
+  const models: LabActiveModel[] = []
+  for (const item of root.data) {
+    const entry = asRecord(item)
+    const id = asString(entry?.id)
+    if (!id || !entry) continue
+    const hosts = asStringArray(entry.hosts)
+    const ownedBy = asString(entry.owned_by)
+    const engine = extractEngineLabel(ownedBy)
+    const status = normalizeModelStatus(asString(entry.status))
+    const ctx = asNumber(entry.context_length) ?? asNumber(entry.max_model_len)
+    models.push({
+      id,
+      host: hosts.length > 0 ? hosts.join(", ") : (ownedBy ?? "lab"),
+      hosts: hosts.length > 0 ? hosts : undefined,
+      ctx,
+      engine,
+      vision: asBoolean(entry.vision),
+      busy: status === "working",
+      status,
+      quant: inferQuantization(id, engine),
+      recipe: parseRecipe(entry.recipe),
+    })
+  }
+  return models
+}
+
 export function parseLabRouterHealth(payload: unknown, url = defaultLabRouterHealthUrl()): LabRouterSnapshot {
   const root = asRecord(payload)
   if (!root) {
@@ -202,12 +387,16 @@ export function parseLabRouterHealth(payload: unknown, url = defaultLabRouterHea
       url,
       fetchedAt: Date.now(),
       inFlightCount: 0,
+      inFlightDetails: [],
+      loadingModels: [],
       hosts: [],
       models: [],
+      catalogModels: [],
       error: "Invalid health payload",
     }
   }
 
+  const coordination = asRecord(root.coordination)
   const fleet = asRecord(root.fleet)
   const fleetHosts = asRecord(fleet?.hosts) ?? {}
   const boxes = asRecord(root.boxes) ?? {}
@@ -231,24 +420,38 @@ export function parseLabRouterHealth(payload: unknown, url = defaultLabRouterHea
 
     const gttTotalBytes = asNumber(box?.gtt_total)
     const gttUsedBytes = asNumber(box?.gtt_used)
+    const gttFreeBytes =
+      gttTotalBytes !== undefined && gttUsedBytes !== undefined
+        ? Math.max(0, gttTotalBytes - gttUsedBytes)
+        : undefined
     const gttUsedPct =
       gttTotalBytes && gttUsedBytes !== undefined
         ? Math.round((gttUsedBytes / gttTotalBytes) * 100)
         : undefined
 
+    const rawLock = asString(box?.lock)
+    const lock = rawLock && rawLock.trim().length > 0 ? rawLock.trim() : asString(box?.lock_raw)?.trim() || undefined
+
     return {
       name,
       online: asBoolean(box?.online) ?? Boolean(fHost),
       mode: asString(box?.mode),
+      lock,
+      bench: asStringArray(box?.bench),
+      loading: asStringArray(box?.loading),
+      rpcWorker: asString(box?.rpc_worker),
       dailyModel: asString(daily?.model),
       tps: asNumber(fHost?.tps),
       activeCount: asNumber(fHost?.active) ?? 0,
+      tokensInFlight: asNumber(fHost?.tokens),
+      samples: asNumber(fHost?.samples),
       kvPoolTokens,
       kvFreeTokens,
       kvUsedTokens,
       kvUsedPct,
       gttTotalBytes,
       gttUsedBytes,
+      gttFreeBytes,
       gttUsedPct,
     }
   })
@@ -259,54 +462,115 @@ export function parseLabRouterHealth(payload: unknown, url = defaultLabRouterHea
     .filter((entry): entry is Record<string, unknown> => entry !== undefined)
     .map((entry) => {
       const id = asString(entry.id) ?? asString(entry.served_id) ?? "unknown"
+      const engine = asString(entry.engine)
+      const busy = asBoolean(entry.busy)
       return {
         id,
         host: asString(entry.host) ?? "unknown",
+        port: asNumber(entry.port),
         ctx: asNumber(entry.ctx),
-        engine: asString(entry.engine),
-        busy: asBoolean(entry.busy),
-        quant: inferQuantization(id, asString(entry.engine)),
+        engine,
+        vision: asBoolean(entry.vision),
+        busy,
+        status: normalizeModelStatus(asString(entry.status), busy) ?? "ready",
+        quant: inferQuantization(id, engine),
       }
     })
 
-  const inFlight = Array.isArray(root.in_flight) ? root.in_flight.length : 0
+  const rawInFlight = Array.isArray(root.in_flight) ? root.in_flight : []
+  const inFlightDetails: LabInFlightEntry[] = rawInFlight
+    .map((entry) => asRecord(entry))
+    .filter((entry): entry is Record<string, unknown> => entry !== undefined)
+    .map((entry) => ({
+      id: asString(entry.id),
+      model: asString(entry.model),
+      host: asString(entry.host),
+      client: asString(entry.client) ?? asString(entry.source),
+    }))
+
+  const loadingModels = asStringArray(root.loads)
 
   return {
     reachable: true,
     url,
     fetchedAt: Date.now(),
-    inFlightCount: inFlight,
+    inFlightCount: rawInFlight.length,
+    inFlightDetails,
+    loadingModels,
+    coordinator: coordination
+      ? {
+          host: asString(coordination.coordinator),
+          mode: asString(coordination.mode),
+          healthy: asBoolean(coordination.healthy),
+        }
+      : undefined,
     hosts,
     models,
+    catalogModels: [],
   }
 }
 
+function modelsUrlFromHealthUrl(healthUrl: string) {
+  if (/\/health\/?$/.test(healthUrl)) return healthUrl.replace(/\/health\/?$/, "/v1/models")
+  return `${healthUrl.replace(/\/+$/, "")}/v1/models`
+}
+
 export async function pollLabRouterHealth(url = defaultLabRouterHealthUrl(), timeoutMs = 1500): Promise<LabRouterSnapshot> {
+  const modelsUrl = modelsUrlFromHealthUrl(url)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
-  return fetch(url, { signal: controller.signal })
-    .then(async (res) => {
-      if (!res.ok) {
+  return Promise.all([
+    fetch(url, { signal: controller.signal }).then(async (res) => {
+      if (!res.ok) return { ok: false as const, status: res.status }
+      const json: unknown = await res.json()
+      return { ok: true as const, json }
+    }),
+    fetch(modelsUrl, { signal: controller.signal })
+      .then(async (res) => (res.ok ? parseLabRouterModels(await res.json()) : []))
+      .catch(() => [] as LabActiveModel[]),
+  ])
+    .then(([healthRes, catalogModels]) => {
+      if (!healthRes.ok) {
         return {
           reachable: false,
           url,
           fetchedAt: Date.now(),
           inFlightCount: 0,
+          inFlightDetails: [],
+          loadingModels: [],
           hosts: [],
           models: [],
-          error: `HTTP ${res.status}`,
+          catalogModels: [],
+          error: `HTTP ${healthRes.status}`,
         }
       }
-      const json = await res.json()
-      return parseLabRouterHealth(json, url)
+      const snapshot = parseLabRouterHealth(healthRes.json, url)
+      const catalogMap = new Map(catalogModels.map((item) => [item.id, item]))
+      const enrichedModels = snapshot.models.map((item) => {
+        const meta = catalogMap.get(item.id)
+        if (!meta) return item
+        return {
+          ...item,
+          vision: item.vision ?? meta.vision,
+          recipe: item.recipe ?? meta.recipe,
+        }
+      })
+      return {
+        ...snapshot,
+        models: enrichedModels,
+        catalogModels,
+      }
     })
     .catch((err) => ({
       reachable: false,
       url,
       fetchedAt: Date.now(),
       inFlightCount: 0,
+      inFlightDetails: [],
+      loadingModels: [],
       hosts: [],
       models: [],
+      catalogModels: [],
       error: err instanceof Error ? err.message : String(err),
     }))
     .finally(() => clearTimeout(timer))
@@ -444,6 +708,8 @@ export function parseOllamaPs(json: unknown, hostName = "ollama"): {
     activeCount: models.length,
     gttUsedBytes: vramUsedBytes > 0 ? vramUsedBytes : undefined,
     gttTotalBytes: totalSizeBytes > 0 ? totalSizeBytes : undefined,
+    gttFreeBytes:
+      totalSizeBytes > 0 && vramUsedBytes >= 0 ? Math.max(0, totalSizeBytes - vramUsedBytes) : undefined,
     gttUsedPct: totalSizeBytes > 0 ? Math.round((vramUsedBytes / totalSizeBytes) * 100) : undefined,
   }
   return { host, models }
@@ -496,12 +762,14 @@ export async function probeLocalEngines(timeoutMs = 900): Promise<LabRouterSnaps
     if (parsedModels.length === 0 && !metrics) return
     detectedUrls.push("http://127.0.0.1:8080")
     for (const model of parsedModels) {
+      const active = (metrics?.activeCount ?? 0) > 0
       models.push({
         id: model.id,
         host: model.host,
         ctx: model.ctx,
         engine: model.engine,
-        busy: (metrics?.activeCount ?? 0) > 0,
+        busy: active,
+        status: active ? "working" : "ready",
         quant: model.quant,
       })
     }
@@ -547,7 +815,10 @@ export async function probeLocalEngines(timeoutMs = 900): Promise<LabRouterSnaps
     url: detectedUrls[0] ?? "local-probe",
     fetchedAt,
     inFlightCount: hosts.reduce((acc, host) => acc + host.activeCount, 0),
+    inFlightDetails: [],
+    loadingModels: [],
     hosts,
     models,
+    catalogModels: [],
   }
 }
