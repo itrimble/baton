@@ -43,6 +43,13 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
     category: "Subscriptions & Models",
   },
   {
+    name: "machines",
+    usage: "/machines [host|url]",
+    description: "Switch remote, Tailscale, or local machine (strix1, strix2, MBP, mini)",
+    aliases: ["machine", "host", "hosts", "remote", "tailscale", "ts"],
+    category: "Subscriptions & Models",
+  },
+  {
     name: "stats",
     usage: "/stats [drawer]",
     description: "Open live eval t/s, prefill, TTFT, KV & VRAM telemetry",

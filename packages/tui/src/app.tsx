@@ -93,6 +93,7 @@ import { BatonProvider, useBaton } from "./context/baton"
 import { DialogBatonStats } from "./component/dialog-baton-stats"
 import { DialogBatonImport } from "./component/dialog-baton-import"
 import { DialogBatonSubscriptions } from "./component/dialog-baton-subscriptions"
+import { DialogBatonMachines } from "./component/dialog-baton-machines"
 import { DialogBatonHelp } from "./component/dialog-baton-help"
 import { PromptHistoryProvider } from "./prompt/history"
 import { FrecencyProvider } from "./prompt/frecency"
@@ -845,6 +846,15 @@ function App() {
         category: "Baton",
         run: () => {
           baton.openModelPicker("coder")
+        },
+      },
+      {
+        name: "baton.machines",
+        title: "Baton: Switch Remote / Tailscale / Local Machine",
+        category: "Baton",
+        slash: { name: "machines", aliases: ["machine", "host", "remote", "tailscale"] },
+        run: () => {
+          dialog.replace(() => <DialogBatonMachines baton={baton} role="coder" />)
         },
       },
       {

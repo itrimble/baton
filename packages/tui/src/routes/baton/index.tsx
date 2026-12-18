@@ -24,6 +24,7 @@ import { DialogModel } from "../../component/dialog-model"
 import { DialogBatonStats } from "../../component/dialog-baton-stats"
 import { DialogBatonImport } from "../../component/dialog-baton-import"
 import { DialogBatonSubscriptions } from "../../component/dialog-baton-subscriptions"
+import { DialogBatonMachines } from "../../component/dialog-baton-machines"
 import { DialogBatonHelp } from "../../component/dialog-baton-help"
 import { BatonPipeline } from "../../component/baton-pipeline"
 import { PermissionPrompt } from "../session/permission"
@@ -552,6 +553,26 @@ export function BatonWorkspace() {
         }
         baton.openModelPicker("coder")
         return
+      case "machines":
+      case "machine":
+      case "host":
+      case "hosts":
+      case "remote":
+      case "tailscale":
+      case "ts": {
+        const lower = arg.trim().toLowerCase()
+        if (!lower) {
+          dialog.replace(() => <DialogBatonMachines baton={baton} role="coder" />)
+          return
+        }
+        if (lower === "refresh" || lower === "scan") {
+          toast.show({ variant: "info", message: "Scanning Tailscale peers and LLM ports…" })
+          void baton.refreshMachines({ probeTargets: true })
+          return
+        }
+        void baton.switchMachine(arg)
+        return
+      }
       case "models":
       case "model": {
         const lower = arg.toLowerCase()
@@ -876,6 +897,13 @@ export function BatonWorkspace() {
         run: () => baton.openModelPicker("coder"),
       },
       {
+        id: "baton.pick.machine",
+        bind: "ctrl+m",
+        title: "Switch remote / Tailscale / local machine",
+        group: "Baton",
+        run: () => baton.openMachinePicker("coder"),
+      },
+      {
         id: "baton.toggle.drawer",
         bind: "ctrl+d",
         title: "Toggle shared state drawer",
@@ -1024,7 +1052,11 @@ export function BatonWorkspace() {
   }))
 
   const activeCluster = createMemo(() =>
-    selectActiveHost(baton.stats.labRouter, baton.state.coderModel?.modelID),
+    selectActiveHost(
+      baton.stats.labRouter,
+      baton.state.coderModel?.modelID,
+      baton.activeMachine()?.name,
+    ),
   )
 
   const telemetryLine = createMemo(() => {
@@ -1168,15 +1200,22 @@ export function BatonWorkspace() {
           </box>
         </box>
 
-        <box flexDirection="row" gap={2} alignItems="center">
-          <box onMouseUp={() => baton.openModelPicker("orchestrator")} flexShrink={1}>
-            <text fg={orchestratorAccent()} wrapMode="none">
-              {`[Ctrl+O] ${providerIcon(baton.state.orchestratorModel ?? undefined)} Orch: ${formatModel(baton.state.orchestratorModel)}`}
-            </text>
+        <box flexDirection="row" justifyContent="space-between" alignItems="center" gap={2}>
+          <box flexDirection="row" gap={2} alignItems="center" flexShrink={1}>
+            <box onMouseUp={() => baton.openModelPicker("orchestrator")} flexShrink={1}>
+              <text fg={orchestratorAccent()} wrapMode="none">
+                {`[Ctrl+O] ${providerIcon(baton.state.orchestratorModel ?? undefined)} Orch: ${formatModel(baton.state.orchestratorModel)}`}
+              </text>
+            </box>
+            <box onMouseUp={() => baton.openModelPicker("coder")} flexShrink={1}>
+              <text fg={coderAccent()} wrapMode="none">
+                {`[Ctrl+K] ${providerIcon(baton.state.coderModel ?? undefined)} Coder: ${formatModel(baton.state.coderModel)}`}
+              </text>
+            </box>
           </box>
-          <box onMouseUp={() => baton.openModelPicker("coder")} flexShrink={1}>
-            <text fg={coderAccent()} wrapMode="none">
-              {`[Ctrl+K] ${providerIcon(baton.state.coderModel ?? undefined)} Coder: ${formatModel(baton.state.coderModel)}`}
+          <box onMouseUp={() => baton.openMachinePicker("coder")} flexShrink={0}>
+            <text fg={theme.text.action.primary.base} wrapMode="none">
+              {`[Ctrl+M] ${NF.host} ${baton.activeMachine()?.name ?? activeCluster().host?.name ?? baton.stats.hostname}`}
             </text>
           </box>
         </box>
@@ -1647,9 +1686,9 @@ export function BatonWorkspace() {
               </box>
             </Show>
           </box>
-          <Show when={dimensions().width >= 136}>
+          <Show when={dimensions().width >= 142}>
             <text fg={theme.text.faint} wrapMode="none" flexShrink={1}>
-              /subs · /models · /zoom · /split · /thinking · /keep · /help
+              /subs · /models · /machines · /zoom · /split · /thinking · /help
             </text>
           </Show>
         </box>

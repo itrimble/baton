@@ -85,9 +85,10 @@ export function BatonPipeline(props: {
   const hostBadge = createMemo(() => {
     if (props.hostSummary) return props.hostSummary
     if (!baton) return "local"
-    const active = selectActiveHost(baton.stats.labRouter, baton.state.coderModel?.modelID)
+    const selected = baton.activeMachine()
+    const active = selectActiveHost(baton.stats.labRouter, baton.state.coderModel?.modelID, selected?.name)
     const host = active.host
-    if (!host) return baton.stats.hostname
+    if (!host) return selected?.name ?? baton.stats.hostname
     const parts = [host.name]
     if (host.tps && host.tps > 0) parts.push(`${host.tps.toFixed(1)} t/s`)
     if (host.gttUsedBytes && host.gttTotalBytes) {
