@@ -23,7 +23,7 @@ baton revise RUN_ID "The result for an empty queue is still undefined. It should
 
 ## 2. An exact prefix
 
-The [prefix example](https://itrimble.github.io/baton/replay/prefix.html) originally used a character set where the user wanted a string. Generate the case as shown in the [trial instructions](results/README.md#recheck-every-patch-without-models), replacing `cache` with `prefix`.
+The [prefix example](https://baton.remnantsecurity.com/replay/prefix.html) originally used a character set where the user wanted a string. Generate the case as shown in the [trial instructions](results/README.md#recheck-every-patch-without-models), replacing `cache` with `prefix`.
 
 ```sh
 baton run "Remove a matching prefix once at the start. Leave other text alone." \
@@ -32,7 +32,7 @@ baton run "Remove a matching prefix once at the start. Leave other text alone." 
   --expect "When a prefix repeats, keep the second copy."
 ```
 
-[![Exact prefix patch in Baton](../site/public/media/prefix-a.webp)](https://itrimble.github.io/baton/replay/prefix.html)
+[![Exact prefix patch in Baton](../site/public/media/prefix-a.webp)](https://baton.remnantsecurity.com/replay/prefix.html)
 
 *The local coder replaced character stripping with an exact match at the start of the string. Captured December 17, 2026.*
 
@@ -61,7 +61,7 @@ baton run "Keep existing percentage rounding and return zero for any empty queue
 
 The command is yours. It runs in a disposable working copy, with your permissions. Repeat those same check flags if you ask for a revision.
 
-[![Baton showing the Git, syntax and operator checks](../site/public/media/demo-b.webp)](https://itrimble.github.io/baton/#install)
+[![Baton showing the Git, syntax and operator checks](../site/public/media/demo-b.webp)](https://baton.remnantsecurity.com/#install)
 
 *The offline demo used scripted model replies and ran four real assertions. Captured December 17, 2026.*
 

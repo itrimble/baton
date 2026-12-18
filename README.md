@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://itrimble.github.io/baton/">Website & Interactive Showcase</a> ·
+  <a href="https://baton.remnantsecurity.com/">Website & Interactive Showcase</a> ·
   <a href="docs/media/baton-showcase-30s.mp4">30s Showcase Video (w/ Swing Jazz Soundtrack & SFX)</a> ·
   <a href="docs/PRODUCT.md">Product Spec</a> ·
   <a href="docs/architecture.md">Architecture</a>
@@ -19,7 +19,7 @@
 
 ### Animated Walkthrough
 
-> **Full 30-second video with upbeat swing jazz soundtrack & tactile SFX:** [Download / Play `docs/media/baton-showcase-30s.mp4`](docs/media/baton-showcase-30s.mp4) (or play unmuted directly on the [Baton Pages site](https://itrimble.github.io/baton/#tui-showcase)).
+> **Full 30-second video with upbeat swing jazz soundtrack & tactile SFX:** [Download / Play `docs/media/baton-showcase-30s.mp4`](docs/media/baton-showcase-30s.mp4) (or play unmuted directly on the [Baton Pages site](https://baton.remnantsecurity.com/#tui-showcase)).
 
 <p align="center">
   <img src="docs/media/baton-explainer.gif" alt="Baton 30-second animated explainer showing the 4-stage pipeline, split-screen subscriptions, baton relay pan, and live slash command + cluster telemetry zoom" width="800">
