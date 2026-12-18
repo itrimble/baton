@@ -1942,8 +1942,11 @@ export function BatonWorkspace() {
 
       {/* Shared State Drawer */}
       <box
-        flexShrink={0}
+        flexShrink={paneLayout().drawerFullHeight ? 1 : 0}
         flexGrow={paneLayout().drawerFullHeight ? 1 : 0}
+        flexBasis={paneLayout().drawerFullHeight ? 0 : "auto"}
+        minHeight={3}
+        overflow="hidden"
         flexDirection="column"
         border={["top", "right", "bottom", "left"]}
         customBorderChars={SplitBorder.customBorderChars}
@@ -1953,7 +1956,7 @@ export function BatonWorkspace() {
         paddingRight={1}
         height={
           paneLayout().drawerFullHeight
-            ? undefined
+            ? "auto"
             : drawerOpen()
               ? dimensions().height >= 34
                 ? 8
@@ -2031,7 +2034,7 @@ export function BatonWorkspace() {
         </box>
 
         <Show when={drawerOpen() || paneLayout().drawerFullHeight}>
-          <scrollbox flexGrow={1} scrollAcceleration={scrollAcceleration()}>
+          <scrollbox flexGrow={1} minHeight={0} scrollAcceleration={scrollAcceleration()}>
             <Switch>
               <Match when={drawerTab() === "tasks"}>
                 <box flexDirection="column" gap={0}>
