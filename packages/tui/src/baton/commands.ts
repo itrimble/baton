@@ -146,6 +146,38 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
     category: "Relay & Actions",
   },
   {
+    name: "zoom",
+    usage: "/zoom [orch|coder|diff|reset]",
+    description: "Zoom a single pane or diff view (Ctrl+Z cycles)",
+    category: "Relay & Actions",
+  },
+  {
+    name: "split",
+    usage: "/split [orch|coder|even]",
+    description: "Adjust pane split ratio (Ctrl+[ / Ctrl+])",
+    category: "Relay & Actions",
+  },
+  {
+    name: "thinking",
+    usage: "/thinking",
+    description: "Toggle model reasoning visibility in panes (Ctrl+E)",
+    aliases: ["think", "reasoning"],
+    category: "Relay & Actions",
+  },
+  {
+    name: "keep",
+    usage: "/keep",
+    description: "Accept current changes and finish review",
+    aliases: ["accept", "approve"],
+    category: "Relay & Actions",
+  },
+  {
+    name: "revert",
+    usage: "/revert",
+    description: "Revert tracked working-tree edits (git checkout)",
+    category: "Relay & Actions",
+  },
+  {
     name: "clear",
     usage: "/clear",
     description: "Reset workspace tasks, messages & run state",

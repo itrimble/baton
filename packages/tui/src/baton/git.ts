@@ -133,3 +133,21 @@ export async function runTestCommand(
     signal?.removeEventListener("abort", onAbort)
   }
 }
+
+export async function revertTrackedWorkingDiff(cwd: string): Promise<{ reverted: boolean; message: string }> {
+  const inside = await runCmd(cwd, ["git", "rev-parse", "--is-inside-work-tree"])
+  if (inside.code !== 0 || inside.stdout.trim() !== "true") {
+    return { reverted: false, message: "Not inside a git working tree" }
+  }
+  const checkout = await runCmd(cwd, ["git", "checkout", "--", "."])
+  if (checkout.code !== 0) {
+    return {
+      reverted: false,
+      message: checkout.stderr.trim() || "git checkout failed",
+    }
+  }
+  return {
+    reverted: true,
+    message: "Reverted tracked working-tree edits",
+  }
+}
