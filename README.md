@@ -1,116 +1,105 @@
 <p align="center">
-  <a href="https://itrimble.github.io/baton/"><img src="docs/brand/logo.svg" width="420" alt="Baton"></a>
+  <img src="docs/brand/wordmark.svg" alt="Baton" width="320">
 </p>
 
-<h1 align="center">Cloud AI directs. Local AI codes.</h1>
+<h3 align="center">Cloud AI directs. Local AI codes.</h3>
 
 <p align="center">
-  <a href="https://itrimble.github.io/baton/">Website</a> ·
-  <a href="https://itrimble.github.io/baton/replay/cache.html">Replay a real fix</a> ·
-  <a href="docs/getting-started.md">Setup</a> ·
-  <a href="docs/harnesses.md">Your assistant</a> ·
-  <a href="docs/results/README.md">Test results</a>
+  A dual-pane coding harness built on OpenCode: let your cloud assistant plan and review while your local GPU writes the edits, runs tests, and streams live hardware telemetry.
 </p>
 
-I wanted my cloud assistant to spot mistakes and my local model to write the code. **Baton** gives each one a job. Name the files. Ask for a change. Review the diff, send it back if needed, then decide whether to apply it.
+<p align="center">
+  <a href="https://itrimble.github.io/baton/">Website & Interactive Showcase</a> ·
+  <a href="docs/media/baton-showcase-30s.mp4">30s Showcase Video (w/ Swing Jazz Soundtrack & SFX)</a> ·
+  <a href="docs/PRODUCT.md">Product Spec</a> ·
+  <a href="docs/architecture.md">Architecture</a>
+</p>
 
-Use the built-in API loop or [direct it from the coding assistant you already use](docs/harnesses.md). The command line runs on macOS and Linux with Python 3.11+ and Git. No runtime packages. MIT licensed.
+---
 
-[![Baton reviewing a one-line fix to keep cached zero and false values](site/public/media/cache-b.webp)](https://itrimble.github.io/baton/replay/cache.html)
+### Animated Walkthrough
 
-*Codex reviewed a Qwen4 fix for a cache that kept losing valid values. Captured December 17, 2026. [Replay the handoff](https://itrimble.github.io/baton/replay/cache.html) or [watch the 43-second walkthrough](https://itrimble.github.io/baton/media/reel.mp4).*
+> **Full 30-second video with upbeat swing jazz soundtrack & tactile SFX:** [Download / Play `docs/media/baton-showcase-30s.mp4`](docs/media/baton-showcase-30s.mp4) (or play unmuted directly on the [Baton Pages site](https://itrimble.github.io/baton/#tui-showcase)).
 
-## Try it before you connect a model
+<p align="center">
+  <img src="docs/media/baton-explainer.gif" alt="Baton 30-second animated explainer showing the 4-stage pipeline, split-screen subscriptions, baton relay pan, and live slash command + cluster telemetry zoom" width="800">
+</p>
 
-[Download baton.pyz](https://itrimble.github.io/baton/baton.pyz) and its [SHA-256 checksum](https://itrimble.github.io/baton/baton.pyz.sha256). From that folder, run the following commands. On Linux, `sha256sum -c baton.pyz.sha256` works too.
+---
 
-```sh
-shasum -a 256 -c baton.pyz.sha256
-python3 -I baton.pyz demo --dashboard
+### How Baton Works
+
+```text
+  [ 1 PLAN ]  ───▶  [ 2 CODE ]  ───▶  [ 3 TEST ]  ───▶  [ 4 REVIEW ]
+   Cloud AI          Local GPU         Test Command        Verdict Gate
+  (Read-Only)      (Edits Files)     (Auto-Verified)     (Approve / Loop)
 ```
 
-Both replies are scripted. Baton creates a temporary Git repository, builds a real patch, runs four Python assertions and discards the copy. No API key, inference or network request. Use `demo --html > review.html` for an interactive offline report.
+1. **Plan (Read-Only):** Your **Cloud Orchestrator** (`cli/claude`, `cli/codex`, `cli/mcode`, or any connected OAuth/API model) breaks your goal into reviewable tasks without writing files.
+2. **Code (Private Local Edits):** Baton hands the task list to your **Local Coder** (e.g., `lab/halogen-qwen4-35b-a3b` on Strix Halo with 384k context) to edit files and run tools locally.
+3. **Test:** Baton runs your configured test command (e.g. `cargo test`) and captures the full working-tree `git diff`.
+4. **Review:** The Orchestrator inspects the diff and test output, issuing a structured `approve`, `revise`, or `stop` verdict until every task passes.
 
-Prefer a permanent `baton` command? Pick **one** installer.
+---
 
-```sh
-uv tool install git+https://github.com/itrimble/baton.git
+### Inside the Baton TUI
+
+#### Live Handoff in Action — Building "Santa Raider" (Three.js 60fps)
+
+Prompted inside a fresh workspace with:
+
+> *"Create a Tomb Raider remake in Three Js with controller support and replace Tomb Raider with Santa Claus, in this quest santa has to defeat the demons of hell to capture the pieces to rebuild his sleigh and find the reindeers , make it 60 fps,"*
+
+![Baton Live Dual-Pane Handoff Building Santa Raider in Three.js](docs/media/tui-live-run.png)
+
+*Cloud Orchestrator (`cli/mcode`) hands off a 6-task implementation plan to Local Coder (`lab/halogen-qwen4-35b-a3b` on `strix1`), which begins scaffolding `three@0.187.0` + Vite tools at `107 t/s` (`964ms` TTFT, `384k` context, `37.2G/116G` VRAM).*
+
+| Dual-Pane Baton Workspace | Live `/` Slash Command Autocomplete |
+| :---: | :---: |
+| ![Baton Dual-Pane Workspace](docs/media/tui-workspace.png) | ![Live Slash Autocomplete Popup](docs/media/tui-slash.png) |
+| **Animated `BATON PIPELINE`**, side-by-side Orchestrator & Coder panes, shared Tasks/Diff/Tests/Stats drawer, and live telemetry strip. | Type `/` to populate bulleted commands with instant prefix filtering and one-line explainers (`Tab` completes, `Enter` runs). |
+
+| Subscriptions & Signed-In CLIs (`/subs`) | Live Cluster Telemetry (`/stats`) |
+| :---: | :---: |
+| ![Baton Subscriptions Dialog](docs/media/tui-subs.png) | ![Baton Live Telemetry Stats](docs/media/tui-stats.png) |
+| Use ready CLI subscriptions (`Claude Code Pro/Max`, `OpenAI Codex`, `MiniMax Code`) or native OAuth (`ChatGPT Plus/Pro`, `Google AI`, `GitHub Copilot`). | Real-time `eval t/s` sparklines, prefill speed, TTFT, binary KV pool (`0/512k`), model context (`384k`), quantization (`GGUF`/`SUB`/`API`), and GPU VRAM. |
+
+| Global Skills & Settings Importer (`/import`) | Classic Home & Animated Startup |
+| :---: | :---: |
+| ![Baton Global Skills Importer](docs/media/tui-import.png) | ![Baton Classic Home Pipeline](docs/media/tui-home.png) |
+| Symlink existing skills from `~/.agents`, `~/.claude`, `~/.gemini`, `~/.minimax`, and `~/.config/opencode` plus non-secret harness defaults. | Wide 124-column startup composer framed under the animated `PLAN → CODE → TEST → REVIEW` relay bar. |
+
+---
+
+### Quick Start
+
+Launch the standalone Baton TUI against any repository:
+
+```bash
+./scripts/baton.sh /path/to/your/project
 ```
 
-```sh
-pipx install git+https://github.com/itrimble/baton.git
+Optional environment overrides:
+
+```bash
+BATON_ORCHESTRATOR="cli/mcode" \
+BATON_CODER="lab/halogen-qwen4-35b-a3b" \
+BATON_TEST_CMD="cargo test --manifest-path app/Cargo.toml" \
+  ./scripts/baton.sh /path/to/your/project
 ```
 
-Or run from source with `git clone https://github.com/itrimble/baton.git`, then `python3 -I baton/scripts/try.py demo`. For the single file, substitute `python3 -I /path/to/baton.pyz` for `baton` below.
+### Slash Commands & Shortcuts
 
-## Your first real patch
+- **`/subs`** (`Ctrl+U`) — Connect signed-in subscription CLIs (`cli/claude`, `cli/codex`, `cli/mcode`, `cli/gemini`) or native OAuth accounts
+- **`/models`** (`Ctrl+O` / `Ctrl+K`) — Pick Orchestrator or Coder models with Nerd Font provider icons and quantization tags
+- **`/orch <msg>`** / **`/coder <msg>`** — Send direct single-pane prompts without triggering a full handoff loop (`Tab` cycles composer mode)
+- **`/stats`** (`Ctrl+G`) — Inspect live eval/prefill `t/s`, TTFT, KV pool, model context, and Strix cluster VRAM
+- **`/import`** (`Ctrl+I`) — Import global skills, plugins, and non-secret harness configs
+- **`/help`** · **`/settings`** · **`/themes`** · **`/mcp`** · **`/diff`** · **`/test`** · **`/classic`**
 
-Start an OpenAI-compatible server on your machine with a coding model loaded. Baton can discover models from Ollama, LM Studio, llama.cpp or another loopback server. From a directory **outside** your projects, run
+---
 
-```sh
-baton init
-baton doctor
-baton example baton-sample
-cd baton-sample
-```
+### Branches & History
 
-1. **Choose the director.** Pick your existing assistant or your own review for the first run. For automated planning and review, choose OpenAI, Anthropic, Gemini, DeepSeek or a compatible API. Enter the name of the key variable. Keep its value in your shell.
-2. **Choose the coder.** Confirm the local URL and select a model. `doctor` checks discovery and required variables without buying tokens.
-3. **Give it a small bug.** The example is a clean Git repository with a broken percentage function.
-
-```sh
-baton run "Return zero for an empty queue. Preserve rounding." \
-  --file progress.py --context check.py \
-  --expect "One of three displays as 33 percent." --dashboard
-```
-
-**Using a cloud API?** Add `--share-diff` to explicitly allow the task, acceptance criteria, paths, full diff and check summaries to go to that provider. Diffs include code. Provider charges may apply. In existing-assistant mode Baton calls only the local server. What you share with the assistant follows its own settings.
-
-```sh
-baton show
-baton show --html > ../review.html
-```
-
-Inspect the exact patch. In existing-assistant mode, run the `baton approve` command printed by `show` after review. An API director can approve a proposal automatically. **Both modes require a separate `baton apply` command**, with the run ID and fingerprint. Then inspect `git diff` and run `python3 check.py`. Baton leaves staging, committing and pushing to you.
-
-If a boundary case is wrong, send a finding before applying, for example `baton revise RUN_ID "An empty queue still divides by zero. Keep the one-third result at 33."` Use your actual ID and repeat any sharing or test options. The fingerprint changes after revision.
-
-## What I use it for
-
-| Job | Example request |
-| --- | --- |
-| Fix a regression | “A cached false value is a hit. Call the factory only when the key is missing.” |
-| Change a formatter | “Keep total hours beyond midnight. Pad minutes and seconds to two digits.” |
-| Add coverage | “Add a regression test for adjacent bookings. Leave the scheduling code read-only.” |
-| Review an existing proposal | “Compare the patch with the examples. Describe any failing input and expected result in words.” |
-
-[Copy complete prompts and commands](docs/prompts.md) · [Use an external coding assistant](docs/harnesses.md) · [Configure providers](docs/getting-started.md#pick-the-director-first)
-
-## What travels where
-
-| Step | Responsibility |
-| --- | --- |
-| Director | Set a goal and observable checks. Review a proposed diff. Return a decision and plain-language findings. |
-| Local coder | Read the selected files and return exact edits. No shell or tool access through the model protocol. |
-| Baton | Check file scope, unique text matches, the Git base, patch validity and Python, JSON or TOML syntax where applicable. Stop at the round limit. |
-| You | Decide whether to run project tests and whether to apply a reviewed patch. |
-
-`baton status` shows the active pair and project mode. `baton off` blocks new work and decisions in this repository. `baton on` restores them. `baton watch` follows the current run in another terminal. These controls govern Baton. A separate assistant may still have its own write tools.
-
-Tests require both `--check "python3 check.py"` and `--trust-checks`. They run in a disposable copy **with your privileges**. The copy is not a sandbox. Read the [safety and privacy notes](SECURITY.md) before using private code or executing model output.
-
-## What I measured
-
-On December 17, 2026, I tried **eight small Python fixes** with Codex directing Qwen4 35B-A3B. Every fixture failed before the patch. All eight first replies passed 27 original checks and another 16 I added after the replies. Median local call time was **1.984 seconds**. That excludes planning, tests and review.
-
-I used a private adapter to reach one local worker. This was a small functional test. It says very little about a large repository, cloud costs or other models. The [full report](docs/results/README.md) includes the original patches, timings and a much less flattering baseline from the earlier Director workflow.
-
-```sh
-# From a trusted clone of this repository
-python3 -IB scripts/evidence.py --exercise
-python3 -IB -m unittest discover -s tests -v
-```
-
-## Project
-
-[Guide](docs/getting-started.md) · [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [Safety](SECURITY.md) · [Artwork](docs/brand/README.md) · [MIT license](LICENSE)
+- **`baton-tui` / `main`** — OpenCode-based dual-pane Baton harness, docs, screenshots, and web showcase (`MIT` license).
+- **`archive/python-cli`** — Legacy zero-dependency Python CLI prototype preserved intact.

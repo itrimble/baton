@@ -1,0 +1,834 @@
+import { createEffect, createMemo, onCleanup, untrack } from "solid-js"
+import { createStore } from "solid-js/store"
+import path from "path"
+import type { SessionMessageInfo } from "@opencode/client"
+import { createSimpleContext } from "./helper"
+import { useClient } from "./client"
+import { useData } from "./data"
+import { useLocation } from "./location"
+import { useLocal } from "./local"
+import { useStorage } from "./storage"
+import { useEvent } from "./event"
+import { useDialog } from "../ui/dialog"
+import { useToast } from "../ui/toast"
+import { DialogBatonModel } from "../component/dialog-baton-model"
+import { captureWorkingDiff, runTestCommand } from "../baton/git"
+import { BatonHandoffController, type HandoffDriver, type HandoffRole } from "../baton/handoff"
+import { getCliHarnessId, isCliHarnessModel, runCliHarnessExec } from "../baton/subscriptions"
+import {
+  createInitialLiveStats,
+  inferQuantization,
+  pollLabRouterHealth,
+  selectActiveHost,
+  type BatonLiveStats,
+} from "../baton/telemetry"
+import {
+  createInitialBatonState,
+  type BatonCliMessage,
+  type BatonPhase,
+  type BatonSharedState,
+  type ModelSelection,
+} from "../baton/types"
+
+export type BatonTransitionState = {
+  kind: "phase" | "model" | "import" | "none"
+  label: string
+  until: number
+  direction: "to-coder" | "to-orch" | "pulse"
+}
+
+type ActiveStepTiming = {
+  role: HandoffRole
+  startedAt: number
+  firstTokenAt?: number
+  streamedChars: number
+  lastUpdateAt: number
+  lastSampleAt: number
+}
+
+type PersistedBatonConfig = {
+  orchestratorModel?: ModelSelection | null
+  coderModel?: ModelSelection | null
+  testCommand?: string
+  maxRounds?: number
+}
+
+const LOCAL_PROVIDER_HINTS = [
+  "lab",
+  "strix",
+  "halogen",
+  "omlx",
+  "ollama",
+  "lmstudio",
+  "llamacpp",
+  "llama.cpp",
+  "vllm",
+  "local",
+  "mlx",
+]
+const CLOUD_PROVIDER_HINTS = [
+  "minimax",
+  "anthropic",
+  "openai",
+  "google",
+  "gemini",
+  "deepseek",
+  "openrouter",
+  "groq",
+  "xai",
+]
+
+function parseEnvModel(value: string | undefined): ModelSelection | null {
+  if (!value) return null
+  const trimmed = value.trim()
+  const slash = trimmed.indexOf("/")
+  if (slash <= 0 || slash === trimmed.length - 1) return null
+  return {
+    providerID: trimmed.slice(0, slash),
+    modelID: trimmed.slice(slash + 1),
+  }
+}
+
+function isLocalHint(providerID: string, modelID: string): boolean {
+  const hay = `${providerID}/${modelID}`.toLowerCase()
+  return LOCAL_PROVIDER_HINTS.some((hint) => hay.includes(hint))
+}
+
+function isCloudHint(providerID: string, modelID: string): boolean {
+  const hay = `${providerID}/${modelID}`.toLowerCase()
+  return CLOUD_PROVIDER_HINTS.some((hint) => hay.includes(hint)) && !isLocalHint(providerID, modelID)
+}
+
+function extractAssistantText(messages: readonly SessionMessageInfo[], sinceIndex: number): string {
+  const slice = messages.slice(Math.max(0, sinceIndex))
+  const collect = (list: readonly SessionMessageInfo[]) => {
+    const out: string[] = []
+    for (const msg of list) {
+      if (msg.type !== "assistant") continue
+      const parts = msg.content
+        .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
+        .map((part) => part.text)
+        .filter(Boolean)
+      if (parts.length > 0) out.push(parts.join("\n"))
+    }
+    return out.join("\n\n").trim()
+  }
+  const recent = collect(slice)
+  if (recent) return recent
+  const lastAssistant = [...messages].reverse().find((msg) => msg.type === "assistant")
+  return lastAssistant ? collect([lastAssistant]) : ""
+}
+
+export const { use: useBaton, provider: BatonProvider } = createSimpleContext({
+  name: "Baton",
+  init: () => {
+    const client = useClient()
+    const data = useData()
+    const location = useLocation()
+    const local = useLocal()
+    const storage = useStorage()
+    const event = useEvent()
+    const dialog = useDialog()
+    const toast = useToast()
+
+    const [persisted, updatePersisted] = storage.store<PersistedBatonConfig>("baton", {
+      initial: {
+        orchestratorModel: null,
+        coderModel: null,
+        testCommand: "",
+        maxRounds: 3,
+      },
+    })
+
+    const envOrchestrator = parseEnvModel(process.env.BATON_ORCHESTRATOR)
+    const envCoder = parseEnvModel(process.env.BATON_CODER)
+    const envTestCmd = process.env.BATON_TEST_CMD?.trim()
+
+    const initial = createInitialBatonState()
+    const [state, setState] = createStore<BatonSharedState>({
+      ...initial,
+      orchestratorModel: envOrchestrator ?? persisted.orchestratorModel ?? null,
+      coderModel: envCoder ?? persisted.coderModel ?? null,
+      maxRounds: persisted.maxRounds && persisted.maxRounds >= 1 ? persisted.maxRounds : 3,
+      testStatus: {
+        ...initial.testStatus,
+        command: envTestCmd || persisted.testCommand || "",
+      },
+    })
+
+    const workingDirectory = createMemo(() => location.current?.directory ?? data.location.default().directory)
+    const availableModels = createMemo(() => data.location.model.list(location.ref) ?? [])
+
+    const [stats, setStats] = createStore<BatonLiveStats>(createInitialLiveStats(workingDirectory()))
+    const [transition, setTransition] = createStore<BatonTransitionState>({
+      kind: "none",
+      label: "",
+      until: 0,
+      direction: "pulse",
+    })
+
+    function pulseTransition(
+      kind: BatonTransitionState["kind"],
+      label: string,
+      direction: BatonTransitionState["direction"] = "pulse",
+      durationMs = 2400,
+    ) {
+      setTransition({
+        kind,
+        label,
+        until: Date.now() + durationMs,
+        direction,
+      })
+    }
+
+    function pushTpsSample(role: HandoffRole, tps: number) {
+      if (!Number.isFinite(tps) || tps <= 0) return
+      const existing = stats[role].tpsHistory
+      const next = [...existing, Number(tps.toFixed(1))].slice(-24)
+      setStats(role, "tpsHistory", next)
+    }
+
+    // Keep project folder & quant tags synchronized with directory and selected models.
+    createEffect(() => {
+      const dir = workingDirectory()
+      const folder = path.basename(dir) || dir
+      setStats("projectPath", dir)
+      setStats("projectFolder", folder)
+    })
+
+    createEffect(() => {
+      const orch = state.orchestratorModel
+      const coder = state.coderModel
+      if (orch) {
+        setStats("orchestrator", "modelLabel", `${orch.providerID}/${orch.modelID}`)
+        setStats("orchestrator", "quant", inferQuantization(orch))
+      }
+      if (coder) {
+        const active = selectActiveHost(stats.labRouter, coder.modelID)
+        setStats("coder", "modelLabel", `${coder.providerID}/${coder.modelID}`)
+        setStats("coder", "quant", active.model?.quant ?? inferQuantization(coder, active.model?.engine))
+      }
+    })
+
+    // Trigger baton relay animations when phases transition.
+    let previousPhase: BatonPhase = state.phase
+    createEffect(() => {
+      const nextPhase = state.phase
+      if (nextPhase === previousPhase) return
+      const direction: BatonTransitionState["direction"] =
+        nextPhase === "coding" || nextPhase === "testing"
+          ? "to-coder"
+          : nextPhase === "reviewing" || nextPhase === "planning"
+            ? "to-orch"
+            : "pulse"
+      const label =
+        nextPhase === "coding"
+          ? "Pass -> Local Coder"
+          : nextPhase === "testing"
+            ? "Running checks"
+            : nextPhase === "reviewing"
+              ? "Pass -> Orchestrator"
+              : nextPhase === "planning"
+                ? "Planning architecture"
+                : nextPhase === "done"
+                  ? "Finish line crossed"
+                  : `Phase -> ${nextPhase}`
+      pulseTransition("phase", label, direction, 2600)
+      previousPhase = nextPhase
+    })
+
+    async function refreshTelemetry() {
+      const snapshot = await pollLabRouterHealth()
+      setStats("labRouter", snapshot)
+      const coder = untrack(() => state.coderModel)
+      if (!coder) return
+      const active = selectActiveHost(snapshot, coder.modelID)
+      if (active.model?.quant) {
+        setStats("coder", "quant", active.model.quant)
+      }
+    }
+
+    let telemetryDisposed = false
+    let telemetryTimer: ReturnType<typeof setTimeout> | undefined
+    const scheduleTelemetryPoll = () => {
+      if (telemetryDisposed) return
+      const delay = untrack(() => state.phase !== "idle" && state.phase !== "done" ? 2000 : 5000)
+      telemetryTimer = setTimeout(async () => {
+        await refreshTelemetry()
+        scheduleTelemetryPoll()
+      }, delay)
+    }
+    void refreshTelemetry().then(() => scheduleTelemetryPoll())
+    onCleanup(() => {
+      telemetryDisposed = true
+      if (telemetryTimer) clearTimeout(telemetryTimer)
+    })
+
+    // Sync the default location when Baton is the initial route so the provider/model catalog loads immediately.
+    createEffect(() => {
+      if (location.current) return
+      const def = data.location.default()
+      if (!def?.directory) return
+      untrack(() => location.set({ ...def }))
+    })
+
+    // Populate smart defaults once models are cataloged if the user has not saved slots yet.
+    createEffect(() => {
+      const models = availableModels().filter((m) => m.status !== "deprecated")
+      if (models.length === 0) return
+
+      const current = local.model.current()
+      if (!state.orchestratorModel) {
+        const cloud =
+          (current && isCloudHint(current.providerID, current.modelID) ? current : undefined) ??
+          models.find((m) => isCloudHint(m.providerID, m.id)) ??
+          (current ? { providerID: current.providerID, modelID: current.modelID } : undefined) ??
+          (models[0] ? { providerID: models[0].providerID, modelID: models[0].id } : null)
+        if (cloud) {
+          setState("orchestratorModel", { providerID: cloud.providerID, modelID: cloud.modelID })
+        }
+      }
+
+      if (!state.coderModel) {
+        const localMatch =
+          (current && isLocalHint(current.providerID, current.modelID) ? current : undefined) ??
+          models.find((m) => isLocalHint(m.providerID, m.id)) ??
+          (current ? { providerID: current.providerID, modelID: current.modelID } : undefined) ??
+          (models[0] ? { providerID: models[0].providerID, modelID: models[0].id } : null)
+        if (localMatch) {
+          setState("coderModel", { providerID: localMatch.providerID, modelID: localMatch.modelID })
+        }
+      }
+    })
+
+    const waiters = new Map<
+      string,
+      Array<{
+        resolve: () => void
+        reject: (error: Error) => void
+      }>
+    >()
+
+    function notifyWaiters(sessionID: string, error?: Error) {
+      const queue = waiters.get(sessionID)
+      if (!queue || queue.length === 0) return
+      waiters.delete(sessionID)
+      for (const entry of queue) {
+        if (error) entry.reject(error)
+        else entry.resolve()
+      }
+    }
+
+    const stepTimings = new Map<string, ActiveStepTiming>()
+
+    function roleForSession(sessionID: string): HandoffRole | undefined {
+      if (sessionID === state.orchestratorSessionID) return "orchestrator"
+      if (sessionID === state.coderSessionID) return "coder"
+      return undefined
+    }
+
+    onCleanup(
+      event.on("session.step.started", (evt) => {
+        const role = roleForSession(evt.data.sessionID)
+        if (!role) return
+        stepTimings.set(evt.data.sessionID, {
+          role,
+          startedAt: evt.data.started || evt.created || Date.now(),
+          streamedChars: 0,
+          lastUpdateAt: 0,
+          lastSampleAt: 0,
+        })
+      }),
+    )
+
+    onCleanup(
+      event.on("session.step.first-token", (evt) => {
+        const rec = stepTimings.get(evt.data.sessionID)
+        if (!rec) return
+        const now = evt.created || Date.now()
+        rec.firstTokenAt = now
+        const ttftMs = Math.max(1, now - rec.startedAt)
+        setStats(rec.role, "ttftMs", ttftMs)
+        setStats(rec.role, "updatedAt", now)
+      }),
+    )
+
+    function handleStreamDelta(sessionID: string, deltaText: string, created?: number) {
+      const rec = stepTimings.get(sessionID)
+      if (!rec || !deltaText) return
+      const now = created || Date.now()
+      if (!rec.firstTokenAt) {
+        rec.firstTokenAt = now
+        setStats(rec.role, "ttftMs", Math.max(1, now - rec.startedAt))
+      }
+      rec.streamedChars += deltaText.length
+      if (now - rec.lastUpdateAt < 250) return
+      rec.lastUpdateAt = now
+      const evalMs = Math.max(100, now - rec.firstTokenAt)
+      const estTokens = Math.max(1, Math.round(rec.streamedChars / 4))
+      const liveTps = (estTokens * 1000) / evalMs
+      setStats(rec.role, "evalTps", liveTps)
+      setStats(rec.role, "outputTokens", estTokens)
+      setStats(rec.role, "updatedAt", now)
+      if (now - rec.lastSampleAt >= 700) {
+        rec.lastSampleAt = now
+        pushTpsSample(rec.role, liveTps)
+      }
+    }
+
+    onCleanup(
+      event.on("session.text.delta", (evt) => {
+        handleStreamDelta(evt.data.sessionID, evt.data.delta, evt.created)
+      }),
+    )
+    onCleanup(
+      event.on("session.reasoning.delta", (evt) => {
+        handleStreamDelta(evt.data.sessionID, evt.data.delta, evt.created)
+      }),
+    )
+
+    onCleanup(
+      event.on("session.step.ended", (evt) => {
+        const rec = stepTimings.get(evt.data.sessionID)
+        stepTimings.delete(evt.data.sessionID)
+        const role = rec?.role ?? roleForSession(evt.data.sessionID)
+        if (!role) return
+        const now = evt.created || Date.now()
+        const outputTokens = evt.data.tokens.output + evt.data.tokens.reasoning
+        const inputTokens = evt.data.tokens.input
+        const effectiveOutput = outputTokens > 0 ? outputTokens : Math.round((rec?.streamedChars ?? 0) / 4)
+        const ttftMs = rec?.firstTokenAt ? Math.max(1, rec.firstTokenAt - rec.startedAt) : stats[role].ttftMs
+        const evalStart = rec?.firstTokenAt ?? rec?.startedAt ?? now - 1000
+        const evalMs = Math.max(50, now - evalStart)
+        const evalTps = effectiveOutput > 0 ? (effectiveOutput * 1000) / evalMs : stats[role].evalTps
+        const prefillTps = ttftMs && inputTokens > 0 ? (inputTokens * 1000) / ttftMs : undefined
+
+        setStats(role, {
+          evalTps,
+          prefillTps: prefillTps ?? stats[role].prefillTps,
+          ttftMs,
+          promptTokens: inputTokens,
+          outputTokens: effectiveOutput,
+          reasoningTokens: evt.data.tokens.reasoning,
+          durationMs: rec ? Math.max(1, now - rec.startedAt) : undefined,
+          updatedAt: now,
+        })
+        if (evalTps) pushTpsSample(role, evalTps)
+
+        setStats("sessionTotals", {
+          turns: stats.sessionTotals.turns + 1,
+          inputTokens: stats.sessionTotals.inputTokens + inputTokens,
+          outputTokens: stats.sessionTotals.outputTokens + evt.data.tokens.output,
+          reasoningTokens: stats.sessionTotals.reasoningTokens + evt.data.tokens.reasoning,
+          costUsd: stats.sessionTotals.costUsd + evt.data.cost,
+        })
+      }),
+    )
+
+    onCleanup(
+      event.on("session.execution.succeeded", (evt) => {
+        notifyWaiters(evt.data.sessionID)
+      }),
+    )
+    onCleanup(
+      event.on("session.execution.failed", (evt) => {
+        const message =
+          evt.data.error && typeof evt.data.error === "object" && "message" in evt.data.error
+            ? String((evt.data.error as { message?: unknown }).message ?? "Session execution failed")
+            : "Session execution failed"
+        notifyWaiters(evt.data.sessionID, new Error(message))
+      }),
+    )
+    onCleanup(
+      event.on("session.execution.interrupted", (evt) => {
+        notifyWaiters(evt.data.sessionID, new Error(`Session execution interrupted (${evt.data.reason ?? "aborted"})`))
+      }),
+    )
+
+    function waitForExecution(sessionID: string, signal: AbortSignal): Promise<void> {
+      return new Promise((resolve, reject) => {
+        if (signal.aborted) {
+          reject(new Error("Aborted"))
+          return
+        }
+        const entry = {
+          resolve: () => {
+            signal.removeEventListener("abort", onAbort)
+            resolve()
+          },
+          reject: (error: Error) => {
+            signal.removeEventListener("abort", onAbort)
+            reject(error)
+          },
+        }
+        const onAbort = () => {
+          const list = waiters.get(sessionID)
+          if (list) {
+            const idx = list.indexOf(entry)
+            if (idx >= 0) list.splice(idx, 1)
+          }
+          reject(new Error("Aborted"))
+        }
+        signal.addEventListener("abort", onAbort, { once: true })
+        const existing = waiters.get(sessionID) ?? []
+        existing.push(entry)
+        waiters.set(sessionID, existing)
+      })
+    }
+
+    const driver: HandoffDriver = {
+      async ensureSession(role: HandoffRole, model: ModelSelection): Promise<string> {
+        if (isCliHarnessModel(model)) {
+          return `cli:${model.modelID}`
+        }
+        const existingID = role === "orchestrator" ? state.orchestratorSessionID : state.coderSessionID
+        if (existingID && !existingID.startsWith("cli:") && data.session.get(existingID)) {
+          await client.api.session.switchModel({
+            sessionID: existingID,
+            model: { providerID: model.providerID, id: model.modelID },
+          })
+          return existingID
+        }
+
+        const agents = data.location.agent.list(location.ref) ?? []
+        const preferredAgent =
+          role === "orchestrator"
+            ? (agents.find((a) => a.id === "plan")?.id ?? agents.find((a) => a.id === "build")?.id)
+            : (agents.find((a) => a.id === "build")?.id ?? agents[0]?.id)
+
+        const created = data.session.create({
+          title: role === "orchestrator" ? "Baton · Cloud Orchestrator" : "Baton · Local Coder",
+          location: { directory: workingDirectory() },
+          agent: preferredAgent,
+          model: { providerID: model.providerID, id: model.modelID },
+        })
+        await created.request
+        if (role === "orchestrator") {
+          await client.api.session
+            .update({
+              sessionID: created.id,
+              permissions: [
+                { action: "write", resource: "*", effect: "deny" },
+                { action: "edit", resource: "*", effect: "deny" },
+                { action: "bash", resource: "*", effect: "deny" },
+                { action: "patch", resource: "*", effect: "deny" },
+              ],
+            })
+            .catch(() => {})
+        }
+        return created.id
+      },
+
+      async promptAndWait(input) {
+        const cliHarness = getCliHarnessId(input.model)
+        if (cliHarness) {
+          const isOrch = input.role === "orchestrator"
+          const getCliMessages = () => (isOrch ? state.orchestratorCliMessages : state.coderCliMessages)
+          const setCliBusy = (val: boolean) => setState(isOrch ? "orchestratorCliBusy" : "coderCliBusy", val)
+          const appendCliMessages = (items: BatonCliMessage[]) =>
+            setState(isOrch ? "orchestratorCliMessages" : "coderCliMessages", [...getCliMessages(), ...items])
+          const patchCliMessage = (idx: number, patch: Partial<BatonCliMessage>) =>
+            setState(isOrch ? "orchestratorCliMessages" : "coderCliMessages", idx, patch)
+
+          const userMsg: BatonCliMessage = {
+            id: `cli-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            role: "user",
+            text: input.text,
+            timestamp: Date.now(),
+          }
+          const assistantID = `cli-a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+          const assistantMsg: BatonCliMessage = {
+            id: assistantID,
+            role: "assistant",
+            text: "",
+            streaming: true,
+            timestamp: Date.now(),
+          }
+          const startedAt = Date.now()
+          let firstTokenAt: number | undefined
+          let lastSampleAt = 0
+          setCliBusy(true)
+          appendCliMessages([userMsg, assistantMsg])
+          try {
+            const execResult = await runCliHarnessExec({
+              harness: cliHarness,
+              role: input.role,
+              cwd: workingDirectory(),
+              prompt: input.text,
+              signal: input.signal,
+              onChunk: (accumulated) => {
+                const now = Date.now()
+                if (!firstTokenAt && accumulated.length > 0) {
+                  firstTokenAt = now
+                  setStats(input.role, "ttftMs", Math.max(1, firstTokenAt - startedAt))
+                }
+                if (firstTokenAt) {
+                  const evalMs = Math.max(100, now - firstTokenAt)
+                  const estTokens = Math.max(1, Math.round(accumulated.length / 4))
+                  const liveTps = (estTokens * 1000) / evalMs
+                  setStats(input.role, "evalTps", liveTps)
+                  setStats(input.role, "outputTokens", estTokens)
+                  setStats(input.role, "updatedAt", now)
+                  if (now - lastSampleAt >= 700) {
+                    lastSampleAt = now
+                    pushTpsSample(input.role, liveTps)
+                  }
+                }
+                const idx = getCliMessages().findIndex((m) => m.id === assistantID)
+                if (idx >= 0) {
+                  patchCliMessage(idx, { text: accumulated })
+                }
+              },
+            })
+            const endedAt = Date.now()
+            const reply = execResult.text
+            const outTokens = execResult.outputTokens ?? Math.max(1, Math.round(reply.length / 4))
+            const inTokens = execResult.inputTokens ?? Math.max(1, Math.round(input.text.length / 4))
+            const reasoningTokens = execResult.reasoningTokens ?? 0
+            const ttftMs = execResult.ttftMs ?? (firstTokenAt ? Math.max(1, firstTokenAt - startedAt) : undefined)
+            const evalMs = Math.max(80, (execResult.durationMs ?? endedAt - startedAt) - (ttftMs ?? 0))
+            const evalTps = (outTokens * 1000) / evalMs
+            setStats(input.role, {
+              evalTps,
+              prefillTps: ttftMs && inTokens > 0 ? (inTokens * 1000) / ttftMs : undefined,
+              ttftMs,
+              promptTokens: inTokens,
+              outputTokens: outTokens,
+              reasoningTokens,
+              durationMs: execResult.durationMs ?? Math.max(1, endedAt - startedAt),
+              updatedAt: endedAt,
+            })
+            pushTpsSample(input.role, evalTps)
+            setStats("sessionTotals", {
+              turns: stats.sessionTotals.turns + 1,
+              inputTokens: stats.sessionTotals.inputTokens + inTokens,
+              outputTokens: stats.sessionTotals.outputTokens + outTokens,
+              reasoningTokens: stats.sessionTotals.reasoningTokens + reasoningTokens,
+              costUsd: stats.sessionTotals.costUsd + (execResult.costUsd ?? 0),
+            })
+            const idx = getCliMessages().findIndex((m) => m.id === assistantID)
+            if (idx >= 0) {
+              patchCliMessage(idx, {
+                text: reply,
+                streaming: false,
+              })
+            }
+            return reply
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            const idx = getCliMessages().findIndex((m) => m.id === assistantID)
+            if (idx >= 0) {
+              patchCliMessage(idx, {
+                streaming: false,
+                error: message,
+              })
+            }
+            throw error
+          } finally {
+            setCliBusy(false)
+          }
+        }
+
+        const beforeCount = data.session.message.list(input.sessionID).length
+        const completion = waitForExecution(input.sessionID, input.signal)
+        await data.session.prompt({
+          sessionID: input.sessionID,
+          text: input.text,
+          prepare: async () => {
+            await client.api.session.switchModel({
+              sessionID: input.sessionID,
+              model: { providerID: input.model.providerID, id: input.model.modelID },
+            })
+          },
+        })
+        await completion
+        await data.session.message.sync(input.sessionID).catch(() => {})
+        return extractAssistantText(data.session.message.list(input.sessionID), beforeCount)
+      },
+
+      async captureDiff() {
+        return captureWorkingDiff(workingDirectory())
+      },
+
+      async runTests(command, signal) {
+        return runTestCommand(workingDirectory(), command, signal)
+      },
+
+      async describeRepo() {
+        const dir = workingDirectory()
+        const statusProc = Bun.spawn(["git", "status", "--short"], { cwd: dir, stdout: "pipe", stderr: "pipe" })
+        const lsProc = Bun.spawn(["git", "ls-files"], { cwd: dir, stdout: "pipe", stderr: "pipe" })
+        const [statusOut, files] = await Promise.all([
+          new Response(statusProc.stdout).text(),
+          new Response(lsProc.stdout).text(),
+        ])
+        const filePreview = files
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .slice(0, 80)
+          .join("\n")
+        return [
+          `Working directory: ${dir}`,
+          `Git status:\n${statusOut.trim() || "(clean working tree)"}`,
+          filePreview ? `Tracked files (first 80):\n${filePreview}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n")
+      },
+
+      async abortSession(sessionID) {
+        if (sessionID.startsWith("cli:")) return
+        await client.api.session.interrupt({ sessionID }).catch(() => {})
+      },
+    }
+
+    const controller = new BatonHandoffController(driver, {
+      get: () => state,
+      update: (patch) => {
+        for (const [key, value] of Object.entries(patch)) {
+          setState(key as keyof BatonSharedState, value as never)
+        }
+      },
+    })
+
+    // Refresh initial working tree diff on startup.
+    void controller.refreshDiff().catch(() => {})
+
+    function setOrchestratorModel(model: ModelSelection) {
+      const prev = state.orchestratorModel
+      const switchingHarness =
+        isCliHarnessModel(prev) !== isCliHarnessModel(model) ||
+        (isCliHarnessModel(model) && prev?.modelID !== model.modelID)
+      if (switchingHarness) {
+        setState("orchestratorSessionID", null)
+      }
+      setState("orchestratorModel", model)
+      pulseTransition("model", `Orchestrator -> ${model.providerID}/${model.modelID}`, "to-orch", 2200)
+      void updatePersisted((draft) => {
+        draft.orchestratorModel = model
+      }).catch(() => {})
+    }
+
+    function setCoderModel(model: ModelSelection) {
+      const prev = state.coderModel
+      const switchingHarness =
+        isCliHarnessModel(prev) !== isCliHarnessModel(model) ||
+        (isCliHarnessModel(model) && prev?.modelID !== model.modelID)
+      if (switchingHarness) {
+        setState("coderSessionID", null)
+      }
+      setState("coderModel", model)
+      pulseTransition("model", `Coder -> ${model.providerID}/${model.modelID}`, "to-coder", 2200)
+      void updatePersisted((draft) => {
+        draft.coderModel = model
+      }).catch(() => {})
+    }
+
+    function setTestCommand(command: string) {
+      const trimmed = command.trim()
+      setState("testStatus", "command", trimmed)
+      void updatePersisted((draft) => {
+        draft.testCommand = trimmed
+      }).catch(() => {})
+    }
+
+    function setMaxRounds(rounds: number) {
+      const clamped = Math.max(1, Math.min(8, Math.round(rounds)))
+      setState("maxRounds", clamped)
+      void updatePersisted((draft) => {
+        draft.maxRounds = clamped
+      }).catch(() => {})
+    }
+
+    function openModelPicker(role: HandoffRole) {
+      dialog.replace(() => (
+        <DialogBatonModel
+          role={role}
+          current={role === "orchestrator" ? state.orchestratorModel : state.coderModel}
+          onSelect={(model) => {
+            if (role === "orchestrator") setOrchestratorModel(model)
+            else setCoderModel(model)
+            toast.show({
+              variant: "success",
+              message: `${role === "orchestrator" ? "Orchestrator" : "Coder"} set to ${model.providerID}/${model.modelID}`,
+            })
+          }}
+        />
+      ))
+    }
+
+    function resetWorkspace() {
+      const next = createInitialBatonState()
+      setState({
+        ...next,
+        orchestratorModel: state.orchestratorModel,
+        coderModel: state.coderModel,
+        maxRounds: state.maxRounds,
+        orchestratorCliMessages: [],
+        orchestratorCliBusy: false,
+        coderCliMessages: [],
+        coderCliBusy: false,
+        testStatus: {
+          ...next.testStatus,
+          command: state.testStatus.command,
+        },
+      })
+      void controller.refreshDiff().catch(() => {})
+    }
+
+    return {
+      state,
+      stats,
+      transition,
+      workingDirectory,
+      isRunning: () => controller.isRunning(),
+      pulseTransition,
+      refreshTelemetry,
+      syncSkills: () => data.location.skill.sync(location.ref).catch(() => {}),
+      setOrchestratorModel,
+      setCoderModel,
+      setTestCommand,
+      setMaxRounds,
+      openModelPicker,
+      resetWorkspace,
+      async runHandoff(goal: string) {
+        try {
+          await controller.runHandoff(goal)
+        } catch (error) {
+          toast.error(error)
+        }
+      },
+      async sendDirect(role: HandoffRole, text: string) {
+        try {
+          await controller.sendDirect(role, text)
+        } catch (error) {
+          toast.error(error)
+        }
+      },
+      async runReviewNow() {
+        try {
+          await controller.runReviewNow()
+        } catch (error) {
+          toast.error(error)
+        }
+      },
+      async runTestsNow(command?: string) {
+        if (command !== undefined) setTestCommand(command)
+        try {
+          await controller.runTestsNow(command)
+        } catch (error) {
+          toast.error(error)
+        }
+      },
+      async refreshDiff() {
+        await controller.refreshDiff().catch(toast.error)
+      },
+      async abort() {
+        await controller.abort()
+        toast.show({ variant: "info", message: "Baton handoff aborted" })
+      },
+    }
+  },
+})
+
+export type BatonContext = ReturnType<typeof useBaton>

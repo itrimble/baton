@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Pause, Play, RotateCcw } from 'lucide-react'
+import { Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react'
 
 export interface Clip {
   src: string
@@ -9,11 +9,12 @@ export interface Clip {
 
 // The two encodings share a poster. A manual play is the only way to start
 // the long tour, or any video when the visitor asks to limit motion or data.
-export default function Video({ clip, loop = false }: { clip: Clip, loop?: boolean }) {
+export default function Video({ clip, loop = false, withAudio = false }: { clip: Clip, loop?: boolean, withAudio?: boolean }) {
   const ref = useRef<HTMLVideoElement>(null)
   const [playing, setPlaying] = useState(false)
   const [ended, setEnded] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [muted, setMuted] = useState(!withAudio)
   const choice = useRef<boolean | null>(null)
 
   useEffect(() => {
@@ -46,8 +47,22 @@ export default function Video({ clip, loop = false }: { clip: Clip, loop?: boole
     const v = ref.current
     if (!v) return
     choice.current = v.paused
-    if (v.paused) void v.play().catch(() => {})
-    else v.pause()
+    if (v.paused) {
+      if (withAudio && muted) {
+        v.muted = false
+        setMuted(false)
+      }
+      void v.play().catch(() => {})
+      return
+    }
+    v.pause()
+  }
+
+  function toggleMute() {
+    const v = ref.current
+    if (!v) return
+    v.muted = !v.muted
+    setMuted(v.muted)
   }
 
   const action = playing ? 'Pause' : ended ? 'Replay' : 'Play'
@@ -55,7 +70,7 @@ export default function Video({ clip, loop = false }: { clip: Clip, loop?: boole
   return (
     <figure className="film">
       <div className="screen">
-        <video ref={ref} muted loop={loop} playsInline preload="none" poster={clip.src + '-poster.webp'}
+        <video ref={ref} muted={muted} loop={loop} playsInline preload="none" poster={clip.src + '-poster.webp'}
           width="1280" height="720" aria-label={clip.label} onClick={toggle}
           onPlay={() => { setPlaying(true); setEnded(false) }} onPause={() => setPlaying(false)}
           onEnded={() => { setEnded(true); choice.current = false }}
@@ -66,9 +81,17 @@ export default function Video({ clip, loop = false }: { clip: Clip, loop?: boole
       </div>
       <figcaption>
         {failed ? <a href={clip.src + '.mp4'}>Open video</a> :
-          <button type="button" className="film-button" onClick={toggle} aria-label={action + ' ' + clip.label}>
-            <Icon size={14} fill="currentColor" aria-hidden/>{action}
-          </button>}
+          <span className="film-actions">
+            <button type="button" className="film-button" onClick={toggle} aria-label={action + ' ' + clip.label}>
+              <Icon size={14} fill="currentColor" aria-hidden/>{action}
+            </button>
+            {withAudio && (
+              <button type="button" className="film-button" onClick={toggleMute} aria-label={(muted ? 'Unmute ' : 'Mute ') + clip.label}>
+                {muted ? <VolumeX size={14} aria-hidden/> : <Volume2 size={14} aria-hidden/>}
+                {muted ? 'Unmute' : 'Sound on'}
+              </button>
+            )}
+          </span>}
         <em>{clip.caption}</em>
       </figcaption>
     </figure>

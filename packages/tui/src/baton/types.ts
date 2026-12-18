@@ -1,0 +1,106 @@
+export type ModelSelection = {
+  providerID: string
+  modelID: string
+}
+
+export type BatonTaskStatus = "pending" | "in_progress" | "done" | "failed"
+
+export type BatonTask = {
+  id: string
+  title: string
+  status: BatonTaskStatus
+  notes?: string
+}
+
+export type BatonTestStatus = {
+  status: "idle" | "running" | "passed" | "failed"
+  command: string
+  exitCode?: number
+  output: string
+  updatedAt?: number
+}
+
+export type BatonVerdictDecision = "approve" | "revise" | "stop"
+
+export type BatonVerdict = {
+  decision: BatonVerdictDecision
+  summary: string
+  feedback: string
+  taskUpdates?: Array<{ id: string; status: BatonTaskStatus }>
+}
+
+export type BatonPhase =
+  | "idle"
+  | "planning"
+  | "coding"
+  | "testing"
+  | "reviewing"
+  | "awaiting_user"
+  | "done"
+  | "error"
+
+export type BatonFeedbackEntry = {
+  round: number
+  decision: BatonVerdictDecision
+  summary: string
+  feedback: string
+  timestamp: number
+}
+
+export type BatonCliMessage = {
+  id: string
+  role: "user" | "assistant" | "system"
+  text: string
+  streaming?: boolean
+  error?: string
+  timestamp: number
+}
+
+export type BatonDiffStats = {
+  files: number
+  additions: number
+  deletions: number
+}
+
+export type BatonSharedState = {
+  goal: string
+  phase: BatonPhase
+  round: number
+  maxRounds: number
+  orchestratorModel: ModelSelection | null
+  coderModel: ModelSelection | null
+  orchestratorSessionID: string | null
+  orchestratorCliMessages: BatonCliMessage[]
+  orchestratorCliBusy: boolean
+  coderSessionID: string | null
+  coderCliMessages: BatonCliMessage[]
+  coderCliBusy: boolean
+  tasks: BatonTask[]
+  diff: string
+  diffStats: BatonDiffStats
+  testStatus: BatonTestStatus
+  feedbackHistory: BatonFeedbackEntry[]
+  error?: string
+}
+
+export function createInitialBatonState(): BatonSharedState {
+  return {
+    goal: "",
+    phase: "idle",
+    round: 0,
+    maxRounds: 3,
+    orchestratorModel: null,
+    coderModel: null,
+    orchestratorSessionID: null,
+    orchestratorCliMessages: [],
+    orchestratorCliBusy: false,
+    coderSessionID: null,
+    coderCliMessages: [],
+    coderCliBusy: false,
+    tasks: [],
+    diff: "",
+    diffStats: { files: 0, additions: 0, deletions: 0 },
+    testStatus: { status: "idle", command: "", output: "" },
+    feedbackHistory: [],
+  }
+}

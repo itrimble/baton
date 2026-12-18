@@ -1,0 +1,267 @@
+import type { BatonSharedState, BatonTask, BatonTaskStatus, BatonVerdict, BatonVerdictDecision } from "./types"
+
+const MAX_DIFF_CHARS = 18_000
+const MAX_TEST_OUTPUT_CHARS = 6_000
+
+function truncateBlock(text: string, maxChars: number, label: string): string {
+  const trimmed = text.trim()
+  if (!trimmed) return "(none)"
+  if (trimmed.length <= maxChars) return trimmed
+  const head = trimmed.slice(0, maxChars)
+  return `${head}\n... [${label} truncated: ${trimmed.length - maxChars} chars omitted]`
+}
+
+function formatTaskList(tasks: readonly BatonTask[]): string {
+  if (tasks.length === 0) return "- (no structured tasks yet)"
+  return tasks
+    .map((task) => {
+      const marker =
+        task.status === "done"
+          ? "[x]"
+          : task.status === "in_progress"
+            ? "[~]"
+            : task.status === "failed"
+              ? "[!]"
+              : "[ ]"
+      return `- ${marker} (${task.id}) ${task.title}${task.notes ? ` — ${task.notes}` : ""}`
+    })
+    .join("\n")
+}
+
+/**
+ * Aider-inspired Architect prompt: the Cloud Orchestrator inspects context read-only,
+ * describes the architectural plan, and emits a structured <baton-tasks> block.
+ */
+export function buildArchitectPlanPrompt(goal: string, repoContext: string): string {
+  return [
+    "You are the **Cloud Orchestrator (Architect)** in Baton's Architect/Editor workflow.",
+    "Do NOT edit, write, or create any files directly. Your job is to design the solution in plain language for the Local Coder (Editor) to implement.",
+    "",
+    "### User Goal",
+    goal.trim(),
+    "",
+    "### Repository Context",
+    repoContext.trim() || "(current working tree)",
+    "",
+    "### Instructions",
+    "1. Briefly inspect only what you need (read-only) to understand the relevant files, constraints, and edge cases.",
+    "2. Write a concise, unambiguous implementation plan describing exact files to change, intended behavior, boundary cases, and checks to preserve.",
+    "3. End your reply with a fenced `<baton-tasks>` JSON block listing 1 to 6 concrete tasks for the Local Coder:",
+    "```baton-tasks",
+    '[{"id":"t1","title":"Short imperative task"}]',
+    "```",
+  ].join("\n")
+}
+
+/**
+ * Aider-inspired Editor prompt: the Local Coder receives the Architect's plan,
+ * the active task queue, and any Orchestrator review findings or failing test output.
+ */
+export function buildCoderEditorPrompt(
+  goal: string,
+  architectPlan: string,
+  state: Pick<BatonSharedState, "round" | "maxRounds" | "tasks" | "testStatus">,
+  feedback?: string,
+): string {
+  const parts = [
+    `You are the **Local Coder (Editor)** in Baton's Architect/Editor workflow (Round ${state.round} of ${state.maxRounds}).`,
+    "Your job is to implement the Architect's plan cleanly in the workspace using your editing tools. Keep changes minimal and strictly aligned with the plan.",
+    "",
+    "### User Goal",
+    goal.trim(),
+    "",
+    "### Architect Plan",
+    architectPlan.trim() || "(follow the user goal above)",
+    "",
+    "### Task Queue",
+    formatTaskList(state.tasks),
+  ]
+
+  if (feedback?.trim()) {
+    parts.push("", "### Orchestrator Review Feedback to Address", feedback.trim())
+  }
+
+  if (state.testStatus.status === "failed" && state.testStatus.command) {
+    parts.push(
+      "",
+      `### Failing Test Output (\`${state.testStatus.command}\`, exit ${state.testStatus.exitCode ?? "?"})`,
+      "```",
+      truncateBlock(state.testStatus.output, MAX_TEST_OUTPUT_CHARS, "test output"),
+      "```",
+    )
+  }
+
+  parts.push(
+    "",
+    "### Instructions",
+    "Apply the needed edits to the codebase, verify syntax/imports where helpful, and summarize what you changed and which files were touched.",
+  )
+  return parts.join("\n")
+}
+
+/**
+ * Architect review prompt: packages Baton's Shared State Object (tasks, unified diff, test status)
+ * so the Cloud Orchestrator can approve, request revisions, or stop.
+ */
+export function buildArchitectReviewPrompt(
+  goal: string,
+  state: Pick<BatonSharedState, "round" | "maxRounds" | "tasks" | "diff" | "diffStats" | "testStatus">,
+): string {
+  const testHeader = state.testStatus.command
+    ? `${state.testStatus.status.toUpperCase()} (\`${state.testStatus.command}\`, exit ${state.testStatus.exitCode ?? "n/a"})`
+    : "NOT CONFIGURED"
+
+  return [
+    `You are the **Cloud Orchestrator (Reviewer)** reviewing Round ${state.round} of ${state.maxRounds}.`,
+    "Do NOT edit files directly. Evaluate the Local Coder's unified diff and test status against the user goal and task queue.",
+    "",
+    "### User Goal",
+    goal.trim(),
+    "",
+    "### Task Queue",
+    formatTaskList(state.tasks),
+    "",
+    `### Test Status: ${testHeader}`,
+    ...(state.testStatus.output.trim()
+      ? ["```", truncateBlock(state.testStatus.output, MAX_TEST_OUTPUT_CHARS, "test output"), "```"]
+      : []),
+    "",
+    `### Unified Diff (${state.diffStats.files} files, +${state.diffStats.additions} -${state.diffStats.deletions})`,
+    "```diff",
+    truncateBlock(state.diff, MAX_DIFF_CHARS, "diff"),
+    "```",
+    "",
+    "### Instructions",
+    "Review correctness, edge cases, and test results. End your reply with a fenced `<baton-verdict>` JSON block:",
+    "```baton-verdict",
+    '{"decision":"approve","summary":"Concise 1-line summary","feedback":"Actionable feedback if revise, or empty string if approve","taskUpdates":[{"id":"t1","status":"done"}]}',
+    "```",
+    'Allowed `decision` values: `"approve"`, `"revise"`, or `"stop"`.',
+  ].join("\n")
+}
+
+const VALID_TASK_STATUSES = new Set<BatonTaskStatus>(["pending", "in_progress", "done", "failed"])
+const VALID_DECISIONS = new Set<BatonVerdictDecision>(["approve", "revise", "stop"])
+
+function extractJsonBlock(text: string, tagName: string): string | undefined {
+  const fencedPattern = new RegExp("```" + tagName + "\\s*\\n([\\s\\S]*?)```", "i")
+  const fenced = fencedPattern.exec(text)
+  if (fenced?.[1]) return fenced[1].trim()
+
+  const xmlPattern = new RegExp(`<${tagName}>([\\s\\S]*?)</${tagName}>`, "i")
+  const xml = xmlPattern.exec(text)
+  if (xml?.[1]) return xml[1].trim()
+  return undefined
+}
+
+function normalizeTaskItem(item: unknown, index: number): BatonTask | undefined {
+  if (typeof item === "string" && item.trim()) {
+    return { id: `t${index + 1}`, title: item.trim(), status: "pending" }
+  }
+  if (!item || typeof item !== "object") return undefined
+  const record = item as Record<string, unknown>
+  const title = typeof record.title === "string" ? record.title.trim() : ""
+  if (!title) return undefined
+  const id = typeof record.id === "string" && record.id.trim() ? record.id.trim() : `t${index + 1}`
+  const status =
+    typeof record.status === "string" && VALID_TASK_STATUSES.has(record.status as BatonTaskStatus)
+      ? (record.status as BatonTaskStatus)
+      : "pending"
+  const notes = typeof record.notes === "string" && record.notes.trim() ? record.notes.trim() : undefined
+  return notes ? { id, title, status, notes } : { id, title, status }
+}
+
+/**
+ * Extracts Baton tasks from an Architect response.
+ * Supports ```baton-tasks / <baton-tasks> JSON blocks and falls back to markdown checklists/numbered steps.
+ */
+export function parseTasksFromResponse(text: string): BatonTask[] {
+  const block = extractJsonBlock(text, "baton-tasks")
+  if (block) {
+    try {
+      const parsed: unknown = JSON.parse(block)
+      const list = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === "object" && Array.isArray((parsed as { tasks?: unknown }).tasks)
+          ? (parsed as { tasks: unknown[] }).tasks
+          : undefined
+      if (list) {
+        const tasks = list.map(normalizeTaskItem).filter((task): task is BatonTask => task !== undefined)
+        if (tasks.length > 0) return tasks
+      }
+    } catch {
+      // Fall through to markdown extraction if the model emitted malformed JSON.
+    }
+  }
+
+  const fallback: BatonTask[] = []
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    const match = /^(?:[-*]\s+\[[ xX~!]\]\s+|[-*]\s+|\d+\.\s+)(.+)$/.exec(trimmed)
+    if (!match?.[1]) continue
+    const title = match[1].replace(/\*\*/g, "").trim()
+    if (!title || title.length > 180) continue
+    fallback.push({ id: `t${fallback.length + 1}`, title, status: "pending" })
+    if (fallback.length >= 6) break
+  }
+  return fallback
+}
+
+/**
+ * Extracts a structured Architect review verdict without ever throwing on malformed replies.
+ */
+export function parseVerdictFromResponse(text: string): BatonVerdict {
+  const block = extractJsonBlock(text, "baton-verdict")
+  if (block) {
+    try {
+      const parsed = JSON.parse(block) as Record<string, unknown>
+      const decisionRaw = typeof parsed.decision === "string" ? parsed.decision.trim().toLowerCase() : ""
+      const decision: BatonVerdictDecision = VALID_DECISIONS.has(decisionRaw as BatonVerdictDecision)
+        ? (decisionRaw as BatonVerdictDecision)
+        : "revise"
+      const summary =
+        typeof parsed.summary === "string" && parsed.summary.trim()
+          ? parsed.summary.trim()
+          : decision === "approve"
+            ? "Orchestrator approved the changes."
+            : "Orchestrator requested revisions."
+      const feedback = typeof parsed.feedback === "string" ? parsed.feedback.trim() : ""
+      const taskUpdates = Array.isArray(parsed.taskUpdates)
+        ? parsed.taskUpdates
+            .map((entry) => {
+              if (!entry || typeof entry !== "object") return undefined
+              const row = entry as Record<string, unknown>
+              if (
+                typeof row.id === "string" &&
+                typeof row.status === "string" &&
+                VALID_TASK_STATUSES.has(row.status as BatonTaskStatus)
+              ) {
+                return { id: row.id, status: row.status as BatonTaskStatus }
+              }
+              return undefined
+            })
+            .filter((entry): entry is { id: string; status: BatonTaskStatus } => entry !== undefined)
+        : undefined
+      return { decision, summary, feedback, taskUpdates }
+    } catch {
+      // Fall through to heuristic parsing.
+    }
+  }
+
+  const trimmed = text.trim()
+  const lower = trimmed.toLowerCase()
+  const decision: BatonVerdictDecision =
+    /\b(approve|approved|lgtm|looks good)\b/.test(lower) && !/\b(revise|reject|fail|fix|issue|bug|not approved)\b/.test(lower)
+      ? "approve"
+      : /\bstop\b/.test(lower) && /\bblocker\b/.test(lower)
+        ? "stop"
+        : "revise"
+
+  const firstLine = trimmed.split(/\r?\n/).find((line) => line.trim().length > 0) ?? "Review completed."
+  return {
+    decision,
+    summary: firstLine.slice(0, 160),
+    feedback: decision === "approve" ? "" : trimmed.slice(0, 1200),
+  }
+}
+

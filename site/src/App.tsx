@@ -41,6 +41,97 @@ function Hero() {
   </section>
 }
 
+const TUI_GALLERY = [
+  {
+    file: 'tui-live-run',
+    featured: true,
+    title: 'Live Handoff in Action — "Santa Raider" (Three.js 60fps)',
+    alt: 'Baton dual-pane TUI actively running the Santa Claus Tomb Raider Three.js prompt with Cloud Orchestrator, Local Coder at 107 t/s, and 6 active tasks',
+    caption: 'Real run: cli/mcode plans a 6-task Three.js Santa Claus action game while halogen-qwen4-35b-a3b scaffolds on strix1 at 107 t/s.',
+  },
+  {
+    file: 'tui-workspace',
+    featured: false,
+    title: 'Dual-Pane Baton Workspace',
+    alt: 'Baton dual-pane TUI showing the animated pipeline, Cloud Orchestrator and Local Coder panes, and shared state drawer',
+    caption: 'Split panes for Cloud Orchestrator + Local Coder, animated 4-stage relay pipeline, and live telemetry strip.',
+  },
+  {
+    file: 'tui-slash',
+    featured: false,
+    title: 'Instant / Slash Autocomplete',
+    alt: 'Baton TUI showing the bulleted slash-command autocomplete popup with one-line explainers',
+    caption: 'Type / to surface bulleted slash commands with live prefix filtering and one-line explainers.',
+  },
+  {
+    file: 'tui-subs',
+    featured: false,
+    title: 'Subscription CLI & OAuth Hub (/subs)',
+    alt: 'Baton Subscriptions dialog showing signed-in Claude Code, Codex, and MiniMax CLIs alongside OAuth providers',
+    caption: 'Use existing Claude, Codex, MiniMax, ChatGPT, Google AI, or Copilot subscriptions with zero extra API keys.',
+  },
+  {
+    file: 'tui-stats',
+    featured: false,
+    title: 'Live Cluster & Token Telemetry (/stats)',
+    alt: 'Baton Live Telemetry dialog showing host, project folder, eval speed, KV cache, and Strix GPU VRAM',
+    caption: 'Real-time eval t/s, prefill, TTFT, binary KV pool (0/512k), model context (384k), quant, and GPU VRAM.',
+  },
+  {
+    file: 'tui-import',
+    featured: false,
+    title: 'Global Skills & Settings Importer (/import)',
+    alt: 'Baton Import dialog showing discovered skill directories, plugins, and non-secret harness defaults',
+    caption: 'One-click symlink import for skills and plugins plus safe non-secret harness settings sync.',
+  },
+  {
+    file: 'tui-home',
+    featured: false,
+    title: 'Animated Startup Pipeline (Classic Home)',
+    alt: 'Baton startup view with ASCII logo and animated 4-stage BATON PIPELINE',
+    caption: 'Wide 124-column startup composer framed beneath the live animated PLAN → CODE → TEST → REVIEW pipeline.',
+  },
+] as const
+
+function TuiShowcaseBand() {
+  return <section className="band tui-showcase" id="tui-showcase" aria-labelledby="showcase-heading">
+    <div className="wrap">
+      <div className="pair showcase-head">
+        <header>
+          <p className="eyebrow">30-second showcase</p>
+          <h2 id="showcase-heading">See the dual-pane<br/>TUI in action.</h2>
+          <p>
+            Follow the 4-stage relay from Cloud Orchestrator to Local GPU Coder, explore <code>/subs</code>,
+            live <code>/</code> command explainers, and Strix cluster telemetry — scored to an upbeat swing jazz bed
+            and crisp tactile audio cues.
+          </p>
+        </header>
+        <div>
+          <Video withAudio clip={{
+            src: './media/showcase',
+            label: 'the 30-second Baton TUI showcase with jazz soundtrack',
+            caption: '30-second animated tour with upbeat swing jazz soundtrack & sound effects. ' + screenshotsDate + '.',
+          }}/>
+        </div>
+      </div>
+
+      <div className="tui-gallery" aria-label="Baton TUI Screenshots">
+        {TUI_GALLERY.map((shot) => (
+          <figure key={shot.file} className={shot.featured ? 'shot tui-card featured' : 'shot tui-card'}>
+            <a href={'./media/' + shot.file + '.webp'}>
+              <img src={'./media/' + shot.file + '.webp'} alt={shot.alt} width="1440" height="924" loading="lazy"/>
+            </a>
+            <figcaption>
+              <strong>{shot.title}</strong>
+              <span>{shot.caption}</span>
+            </figcaption>
+          </figure>
+        ))}
+      </div>
+    </div>
+  </section>
+}
+
 const questions = [
   ['Can I use the assistant I already have?', <>Yes. Choose the existing assistant option in <code>baton init</code>. Copy <code>baton agent</code> into the harness instructions. The assistant calls the CLI and reads structured results. You can also run the commands yourself. The guide can’t restrict tools your host provides independently. <a href={docs + 'harnesses.md'}>Read the harness guide.</a></>],
   ['What can I connect?', <>Choose OpenAI, Anthropic, Gemini, DeepSeek or another Chat Completions API over HTTPS. Local generation uses a Chat Completions endpoint on loopback, such as Ollama, LM Studio or llama.cpp. You supply the models. We test API formats with fixtures. A provider’s live model may respond differently.</>],
@@ -72,6 +163,7 @@ function App() {
           <span><Check aria-hidden/> Apply only after review</span>
         </div>
       </div>
+      <TuiShowcaseBand/>
       <Walkthrough/>
       <Start/>
       <Examples/>
