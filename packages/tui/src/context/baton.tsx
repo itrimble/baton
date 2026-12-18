@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, onCleanup, untrack, useContext 
 import { createStore } from "solid-js/store"
 import path from "path"
 import type { SessionMessageInfo } from "@opencode/client"
+import { SessionTurn } from "@opencode/util/session-turn"
 import { createSimpleContext } from "./helper"
 import { useClient } from "./client"
 import { useData } from "./data"
@@ -39,6 +40,7 @@ import {
   probeLocalEngines,
   selectActiveHost,
   type BatonLiveStats,
+  type BatonRequestRecord,
 } from "../baton/telemetry"
 import {
   createInitialBatonState,
@@ -244,6 +246,11 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       const existing = stats[role].tpsHistory
       const next = [...existing, Number(tps.toFixed(1))].slice(-24)
       setStats(role, "tpsHistory", next)
+    }
+
+    function recordRequest(entry: BatonRequestRecord) {
+      const next = [entry, ...stats.recentRequests].slice(0, 10)
+      setStats("recentRequests", next)
     }
 
     // Keep project folder & quant tags synchronized with directory and selected models.
@@ -484,21 +491,34 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
         const now = evt.created || Date.now()
         const outputTokens = evt.data.tokens.output + evt.data.tokens.reasoning
         const inputTokens = evt.data.tokens.input
+        const cacheRead = evt.data.tokens.cache.read
+        const cacheWrite = evt.data.tokens.cache.write
+        const promptTotal = inputTokens + cacheRead + cacheWrite
+        const cacheHitPct = SessionTurn.cacheHitPercent(evt.data.tokens)
         const effectiveOutput = outputTokens > 0 ? outputTokens : Math.round((rec?.streamedChars ?? 0) / 4)
         const ttftMs = rec?.firstTokenAt ? Math.max(1, rec.firstTokenAt - rec.startedAt) : stats[role].ttftMs
         const evalStart = rec?.firstTokenAt ?? rec?.startedAt ?? now - 1000
         const evalMs = Math.max(50, now - evalStart)
+        const durationMs = rec ? Math.max(1, now - rec.startedAt) : undefined
         const evalTps = effectiveOutput > 0 ? (effectiveOutput * 1000) / evalMs : stats[role].evalTps
-        const prefillTps = ttftMs && inputTokens > 0 ? (inputTokens * 1000) / ttftMs : undefined
+        const prefillTokens = inputTokens > 0 ? inputTokens : promptTotal
+        const prefillTps = ttftMs && prefillTokens > 0 ? (prefillTokens * 1000) / ttftMs : undefined
+        const selectedModel = role === "orchestrator" ? state.orchestratorModel : state.coderModel
+        const modelLabel =
+          stats[role].modelLabel ??
+          (selectedModel ? `${selectedModel.providerID}/${selectedModel.modelID}` : role)
 
         setStats(role, {
           evalTps,
           prefillTps: prefillTps ?? stats[role].prefillTps,
           ttftMs,
-          promptTokens: inputTokens,
+          promptTokens: promptTotal,
           outputTokens: effectiveOutput,
           reasoningTokens: evt.data.tokens.reasoning,
-          durationMs: rec ? Math.max(1, now - rec.startedAt) : undefined,
+          cacheReadTokens: cacheRead,
+          cacheWriteTokens: cacheWrite,
+          cacheHitPct,
+          durationMs,
           updatedAt: now,
         })
         if (evalTps) pushTpsSample(role, evalTps)
@@ -508,7 +528,24 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
           inputTokens: stats.sessionTotals.inputTokens + inputTokens,
           outputTokens: stats.sessionTotals.outputTokens + evt.data.tokens.output,
           reasoningTokens: stats.sessionTotals.reasoningTokens + evt.data.tokens.reasoning,
+          cacheReadTokens: stats.sessionTotals.cacheReadTokens + cacheRead,
+          cacheWriteTokens: stats.sessionTotals.cacheWriteTokens + cacheWrite,
           costUsd: stats.sessionTotals.costUsd + evt.data.cost,
+        })
+
+        recordRequest({
+          timestamp: now,
+          role,
+          modelLabel,
+          ttftMs,
+          durationMs,
+          promptTokens: promptTotal,
+          outputTokens: effectiveOutput,
+          reasoningTokens: evt.data.tokens.reasoning,
+          evalTps,
+          prefillTps,
+          cacheHitPct,
+          finish: evt.data.finish,
         })
       }),
     )
@@ -677,16 +714,18 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
             const inTokens = execResult.inputTokens ?? Math.max(1, Math.round(input.text.length / 4))
             const reasoningTokens = execResult.reasoningTokens ?? 0
             const ttftMs = execResult.ttftMs ?? (firstTokenAt ? Math.max(1, firstTokenAt - startedAt) : undefined)
-            const evalMs = Math.max(80, (execResult.durationMs ?? endedAt - startedAt) - (ttftMs ?? 0))
+            const totalDurationMs = execResult.durationMs ?? Math.max(1, endedAt - startedAt)
+            const evalMs = Math.max(80, totalDurationMs - (ttftMs ?? 0))
             const evalTps = (outTokens * 1000) / evalMs
+            const prefillTps = ttftMs && inTokens > 0 ? (inTokens * 1000) / ttftMs : undefined
             setStats(input.role, {
               evalTps,
-              prefillTps: ttftMs && inTokens > 0 ? (inTokens * 1000) / ttftMs : undefined,
+              prefillTps,
               ttftMs,
               promptTokens: inTokens,
               outputTokens: outTokens,
               reasoningTokens,
-              durationMs: execResult.durationMs ?? Math.max(1, endedAt - startedAt),
+              durationMs: totalDurationMs,
               updatedAt: endedAt,
             })
             pushTpsSample(input.role, evalTps)
@@ -695,7 +734,21 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
               inputTokens: stats.sessionTotals.inputTokens + inTokens,
               outputTokens: stats.sessionTotals.outputTokens + outTokens,
               reasoningTokens: stats.sessionTotals.reasoningTokens + reasoningTokens,
+              cacheReadTokens: stats.sessionTotals.cacheReadTokens,
+              cacheWriteTokens: stats.sessionTotals.cacheWriteTokens,
               costUsd: stats.sessionTotals.costUsd + (execResult.costUsd ?? 0),
+            })
+            recordRequest({
+              timestamp: endedAt,
+              role: input.role,
+              modelLabel: `${input.model.providerID}/${input.model.modelID}`,
+              ttftMs,
+              durationMs: totalDurationMs,
+              promptTokens: inTokens,
+              outputTokens: outTokens,
+              reasoningTokens,
+              evalTps,
+              prefillTps,
             })
             const idx = getCliMessages().findIndex((m) => m.id === assistantID)
             if (idx >= 0) {

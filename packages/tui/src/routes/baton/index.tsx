@@ -54,10 +54,13 @@ import {
 } from "../../baton/icons"
 import {
   formatBytesGiB,
+  formatClockTime,
   formatContextKi,
+  formatDurationCompact,
   formatTokensCompact,
   formatTps,
   formatTtft,
+  renderMeterBar,
   selectActiveHost,
 } from "../../baton/telemetry"
 
@@ -1655,14 +1658,16 @@ export function BatonWorkspace() {
                 <box flexDirection="column" gap={0}>
                   <box flexDirection="row" justifyContent="space-between" alignItems="center">
                     <text fg={theme.text.base}>
-                      {`${NF.host} ${baton.stats.hostname} · ${NF.folder} ${baton.stats.projectFolder} · ${baton.stats.sessionTotals.turns} steps (${formatTokensCompact(baton.stats.sessionTotals.outputTokens)} out)`}
+                      {`${NF.host} ${baton.stats.hostname} · ${NF.folder} ${baton.stats.projectFolder} · ${baton.stats.sessionTotals.turns} steps · ${formatTokensCompact(baton.stats.sessionTotals.outputTokens)} out · cache ${formatTokensCompact(baton.stats.sessionTotals.cacheReadTokens)}`}
                     </text>
                     <box onMouseUp={() => dialog.replace(() => <DialogBatonStats baton={baton} />)}>
                       <text fg={theme.text.action.primary.base}>[Ctrl+G Full Stats]</text>
                     </box>
                   </box>
                   <text fg={theme.text.muted}>
-                    {`Orch ${formatTps(baton.stats.orchestrator.evalTps)}t/s ${renderSparkline(baton.stats.orchestrator.tpsHistory, 8)} (ttft ${formatTtft(baton.stats.orchestrator.ttftMs)}) · Coder ${formatTps(baton.stats.coder.evalTps)}t/s ${renderSparkline(baton.stats.coder.tpsHistory, 8)} (ttft ${formatTtft(baton.stats.coder.ttftMs)})`}
+                    {`Orch ${formatTps(baton.stats.orchestrator.evalTps)}t/s ${renderSparkline(baton.stats.orchestrator.tpsHistory, 8)} (ttft ${formatTtft(baton.stats.orchestrator.ttftMs)}) · Coder ${formatTps(baton.stats.coder.evalTps)}t/s ${renderSparkline(baton.stats.coder.tpsHistory, 8)} (ttft ${formatTtft(baton.stats.coder.ttftMs)}${
+                      baton.stats.coder.cacheHitPct !== undefined ? `, cache ${baton.stats.coder.cacheHitPct}%` : ""
+                    })`}
                   </text>
                   <Show
                     when={baton.stats.labRouter.hosts.length > 0}
@@ -1671,10 +1676,17 @@ export function BatonWorkspace() {
                     <For each={baton.stats.labRouter.hosts}>
                       {(host) => (
                         <text fg={host.online ? theme.text.base : theme.text.faint}>
-                          {`${NF.chip} ${host.name}: ${host.online ? "online" : "offline"} · ${formatTps(host.tps)}t/s · KV ${formatContextKi(host.kvUsedTokens)}/${formatContextKi(host.kvPoolTokens)} · VRAM ${formatBytesGiB(host.gttUsedBytes)}/${formatBytesGiB(host.gttTotalBytes)} (${host.gttUsedPct ?? 0}%)`}
+                          {`${NF.chip} ${host.name.padEnd(7)} ${host.lock ? `[${host.lock}]` : "free"} · VRAM ${renderMeterBar(host.gttUsedPct, 8)} ${formatBytesGiB(host.gttUsedBytes)}/${formatBytesGiB(host.gttTotalBytes)} (${host.gttUsedPct ?? 0}%) · KV ${renderMeterBar(host.kvUsedPct, 8)} ${formatContextKi(host.kvUsedTokens)}/${formatContextKi(host.kvPoolTokens)} · ${formatTps(host.tps)}t/s`}
                         </text>
                       )}
                     </For>
+                  </Show>
+                  <Show when={baton.stats.recentRequests[0]}>
+                    {(last) => (
+                      <text fg={theme.text.faint}>
+                        {`Last req ${formatClockTime(last().timestamp)} (${last().role}): ttft ${formatDurationCompact(last().ttftMs)} · ${formatDurationCompact(last().durationMs)} · ${formatTokensCompact(last().promptTokens)} in -> ${formatTokensCompact(last().outputTokens)} out (${formatTps(last().evalTps)}t/s)`}
+                      </text>
+                    )}
                   </Show>
                 </box>
               </Match>
