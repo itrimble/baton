@@ -6,6 +6,7 @@ import { useData } from "../../context/data"
 import { useLocation } from "../../context/location"
 import { useTheme, useThemes } from "../../context/theme"
 import { useRoute } from "../../context/route"
+import { useExit } from "../../context/exit"
 import { useDialog } from "../../ui/dialog"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { useConfig, useCursorStyle } from "../../config"
@@ -461,6 +462,7 @@ export function BatonWorkspace() {
   const location = useLocation()
   const theme = useTheme()
   const route = useRoute()
+  const exit = useExit()
   const dialog = useDialog()
   const toast = useToast()
   const dimensions = useTerminalDimensions()
@@ -866,6 +868,12 @@ export function BatonWorkspace() {
       case "classic":
       case "home":
         route.navigate({ type: "home" })
+        return
+      case "exit":
+      case "quit":
+      case "q":
+        if (baton.isRunning()) void baton.abort()
+        exit()
         return
       default:
         toast.show({

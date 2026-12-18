@@ -212,6 +212,13 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
     aliases: ["home"],
     category: "System",
   },
+  {
+    name: "exit",
+    usage: "/exit",
+    description: "Exit Baton cleanly (aliases: /quit, /q)",
+    aliases: ["quit", "q"],
+    category: "System",
+  },
 ]
 
 export function resolveSlashCommand(cmdName: string): BatonSlashCommand | undefined {
