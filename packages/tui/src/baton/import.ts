@@ -129,7 +129,7 @@ export function importSkillsFromSource(
       continue
     }
     const realSrc = fs.realpathSync(src)
-    fs.symlinkSync(realSrc, dst, "dir")
+    fs.symlinkSync(realSrc, dst, process.platform === "win32" ? "junction" : "dir")
     imported.push(name)
   }
 
@@ -180,7 +180,11 @@ export function importPlugin(candidate: PluginCandidate, targetDir: string) {
   const dest = path.join(targetDir, candidate.name)
   if (fs.existsSync(dest)) return { status: "skipped" as const, dest }
   const realSrc = fs.realpathSync(candidate.sourcePath)
-  fs.symlinkSync(realSrc, dest, candidate.isDirectory ? "dir" : "file")
+  if (process.platform === "win32" && !candidate.isDirectory) {
+    fs.copyFileSync(realSrc, dest)
+    return { status: "imported" as const, dest }
+  }
+  fs.symlinkSync(realSrc, dest, process.platform === "win32" ? "junction" : candidate.isDirectory ? "dir" : "file")
   return { status: "imported" as const, dest }
 }
 

@@ -73,6 +73,16 @@ Prompted inside a fresh workspace with:
 
 ### Quick Start
 
+#### Pre-Built Portable Binaries (macOS, Linux, Windows)
+
+Download standalone executables (plus `SHA256SUMS.txt`) directly from [GitHub Releases](https://github.com/itrimble/baton/releases/latest):
+
+- **macOS (Apple Silicon):** `baton-darwin-arm64.tar.gz`
+- **Linux (x64 & arm64):** `baton-linux-x64.tar.gz` · `baton-linux-arm64.tar.gz`
+- **Windows (x64):** `baton-windows-x64.zip` (`baton.exe`)
+
+#### Run from Source
+
 Launch the standalone Baton TUI against any repository:
 
 ```bash
