@@ -1,5 +1,16 @@
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js"
-import { TextAttributes, type TextareaRenderable } from "@opentui/core"
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+  type ParentProps,
+} from "solid-js"
+import { TextAttributes, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import type { SessionMessageInfo } from "@opencode/client"
 import { useBaton } from "../../context/baton"
 import { useData } from "../../context/data"
@@ -30,6 +41,7 @@ import { DialogBatonHelp } from "../../component/dialog-baton-help"
 import { BatonPipeline } from "../../component/baton-pipeline"
 import { PermissionPrompt } from "../session/permission"
 import { getScrollAcceleration } from "../../util/scroll"
+import { emptyPrompt, usePromptHistory } from "../../prompt/history"
 import { useToast } from "../../ui/toast"
 import type { BatonCliMessage, BatonTask, ModelSelection } from "../../baton/types"
 import { cliHarnessDisplayName, isCliHarnessModel } from "../../baton/subscriptions"
@@ -167,6 +179,79 @@ function BatonAssistantBlock(props: {
   )
 }
 
+function BatonFeedScrollbox(
+  props: ParentProps<{
+    hasItems: boolean
+    emptyTitle: string
+    emptyHint: string
+    accentColor: () => ReturnType<typeof useTheme>["text"]["base"]
+    scrollRef?: (box: ScrollBoxRenderable | undefined) => void
+    onScrollFocus?: () => void
+    onAwayChange?: (away: boolean) => void
+  }>,
+) {
+  const theme = useTheme()
+  const config = useConfig().data
+  const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
+  let scroll: ScrollBoxRenderable | undefined
+  onCleanup(() => props.scrollRef?.(undefined))
+
+  return (
+    <Show
+      when={props.hasItems}
+      fallback={
+        <box flexGrow={1} padding={1} justifyContent="center" alignItems="flex-start" flexDirection="column" gap={1}>
+          <text fg={props.accentColor()} attributes={TextAttributes.BOLD}>
+            {props.emptyTitle}
+          </text>
+          <text fg={theme.text.muted}>{props.emptyHint}</text>
+        </box>
+      }
+    >
+      <scrollbox
+        ref={(r: ScrollBoxRenderable) => {
+          scroll = r
+          props.scrollRef?.(r)
+        }}
+        flexGrow={1}
+        minHeight={0}
+        stickyScroll={true}
+        stickyStart="bottom"
+        scrollAcceleration={scrollAcceleration()}
+        onMouseScroll={(event) => {
+          props.onScrollFocus?.()
+          if (!scroll || scroll.isDestroyed) return
+          if (event.scroll?.direction === "up") {
+            scroll.stickyScroll = false
+            props.onAwayChange?.(true)
+            return
+          }
+          setTimeout(() => {
+            if (!scroll || scroll.isDestroyed) return
+            const atBottom = scroll.scrollTop + scroll.viewport.height >= scroll.scrollHeight - 1
+            if (atBottom) {
+              scroll.stickyScroll = true
+              props.onAwayChange?.(false)
+            }
+          }, 0)
+        }}
+        verticalScrollbarOptions={{
+          paddingLeft: 1,
+          visible: true,
+          trackOptions: {
+            backgroundColor: theme.background.base,
+            foregroundColor: theme.border.base,
+          },
+        }}
+      >
+        <box flexDirection="column" gap={1} paddingRight={1}>
+          {props.children}
+        </box>
+      </scrollbox>
+    </Show>
+  )
+}
+
 function MessageFeed(props: {
   sessionID: string | null
   emptyTitle: string
@@ -177,11 +262,12 @@ function MessageFeed(props: {
   showCode: () => boolean
   onToggleThinking: () => void
   onOpenDiff: () => void
+  scrollRef?: (box: ScrollBoxRenderable | undefined) => void
+  onScrollFocus?: () => void
+  onAwayChange?: (away: boolean) => void
 }) {
   const data = useData()
   const theme = useTheme()
-  const config = useConfig().data
-  const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
   const messages = createMemo<readonly SessionMessageInfo[]>(() =>
     props.sessionID ? data.session.message.list(props.sessionID) : [],
   )
@@ -194,32 +280,15 @@ function MessageFeed(props: {
   }
 
   return (
-    <Show
-      when={messages().length > 0}
-      fallback={
-        <box flexGrow={1} padding={1} justifyContent="center" alignItems="flex-start" flexDirection="column" gap={1}>
-          <text fg={props.accentColor()} attributes={TextAttributes.BOLD}>
-            {props.emptyTitle}
-          </text>
-          <text fg={theme.text.muted}>{props.emptyHint}</text>
-        </box>
-      }
+    <BatonFeedScrollbox
+      hasItems={messages().length > 0}
+      emptyTitle={props.emptyTitle}
+      emptyHint={props.emptyHint}
+      accentColor={props.accentColor}
+      scrollRef={props.scrollRef}
+      onScrollFocus={props.onScrollFocus}
+      onAwayChange={props.onAwayChange}
     >
-      <scrollbox
-        flexGrow={1}
-        stickyScroll={true}
-        stickyStart="bottom"
-        scrollAcceleration={scrollAcceleration()}
-        verticalScrollbarOptions={{
-          paddingLeft: 1,
-          visible: true,
-          trackOptions: {
-            backgroundColor: theme.background.base,
-            foregroundColor: theme.border.base,
-          },
-        }}
-      >
-        <box flexDirection="column" gap={1} paddingRight={1}>
           <For each={messages()}>
             {(msg) => (
               <Switch>
@@ -359,9 +428,7 @@ function MessageFeed(props: {
               </Switch>
             )}
           </For>
-        </box>
-      </scrollbox>
-    </Show>
+    </BatonFeedScrollbox>
   )
 }
 
@@ -371,38 +438,22 @@ function CliMessageFeed(props: {
   emptyHint: string
   accentColor: () => ReturnType<typeof useTheme>["text"]["base"]
   orchestratorAccent: () => ReturnType<typeof useTheme>["text"]["base"]
+  scrollRef?: (box: ScrollBoxRenderable | undefined) => void
+  onScrollFocus?: () => void
+  onAwayChange?: (away: boolean) => void
 }) {
   const theme = useTheme()
-  const config = useConfig().data
-  const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
 
   return (
-    <Show
-      when={props.messages.length > 0}
-      fallback={
-        <box flexGrow={1} padding={1} justifyContent="center" alignItems="flex-start" flexDirection="column" gap={1}>
-          <text fg={props.accentColor()} attributes={TextAttributes.BOLD}>
-            {props.emptyTitle}
-          </text>
-          <text fg={theme.text.muted}>{props.emptyHint}</text>
-        </box>
-      }
+    <BatonFeedScrollbox
+      hasItems={props.messages.length > 0}
+      emptyTitle={props.emptyTitle}
+      emptyHint={props.emptyHint}
+      accentColor={props.accentColor}
+      scrollRef={props.scrollRef}
+      onScrollFocus={props.onScrollFocus}
+      onAwayChange={props.onAwayChange}
     >
-      <scrollbox
-        flexGrow={1}
-        stickyScroll={true}
-        stickyStart="bottom"
-        scrollAcceleration={scrollAcceleration()}
-        verticalScrollbarOptions={{
-          paddingLeft: 1,
-          visible: true,
-          trackOptions: {
-            backgroundColor: theme.background.base,
-            foregroundColor: theme.border.base,
-          },
-        }}
-      >
-        <box flexDirection="column" gap={1} paddingRight={1}>
           <For each={props.messages}>
             {(msg) => (
               <Switch>
@@ -440,9 +491,7 @@ function CliMessageFeed(props: {
               </Switch>
             )}
           </For>
-        </box>
-      </scrollbox>
-    </Show>
+    </BatonFeedScrollbox>
   )
 }
 
@@ -479,15 +528,21 @@ export function BatonWorkspace() {
   const [showCode, setShowCode] = createSignal(true)
   const [zoomTarget, setZoomTarget] = createSignal<ZoomTarget>("none")
   const [splitBias, setSplitBias] = createSignal<SplitBias>("balanced")
-  const [promptHistory, setPromptHistory] = createSignal<string[]>([])
-  const [historyIndex, setHistoryIndex] = createSignal(-1)
-  const [historyDraft, setHistoryDraft] = createSignal("")
   const [animTick, setAnimTick] = createSignal(0)
   const [nowMs, setNowMs] = createSignal(Date.now())
   const [inputText, setInputText] = createSignal("")
   const [slashIndex, setSlashIndex] = createSignal(0)
   const [slashDismissed, setSlashDismissed] = createSignal(false)
+  const [scrollPane, setScrollPane] = createSignal<"orchestrator" | "coder">("orchestrator")
+  const [orchAway, setOrchAway] = createSignal(false)
+  const [coderAway, setCoderAway] = createSignal(false)
+  const [textareaTarget, setTextareaTarget] = createSignal<TextareaRenderable | undefined>()
   let textarea: TextareaRenderable | undefined
+  let orchScroll: ScrollBoxRenderable | undefined
+  let coderScroll: ScrollBoxRenderable | undefined
+  let applyingHistory = false
+  const history = usePromptHistory(() => ({ ...emptyPrompt(), text: inputText() }))
+  onCleanup(() => setTextareaTarget(undefined))
 
   const wide = createMemo(() => dimensions().width >= 100)
   const compactHeader = createMemo(() => dimensions().width < 118)
@@ -888,16 +943,63 @@ export function BatonWorkspace() {
     }
   }
 
+  function resolveScrollTarget(paneOverride?: "orchestrator" | "coder") {
+    const pane =
+      paneOverride ??
+      (zoomTarget() === "orchestrator"
+        ? "orchestrator"
+        : zoomTarget() === "coder"
+          ? "coder"
+          : scrollPane())
+    const box = pane === "coder" ? (coderScroll ?? orchScroll) : (orchScroll ?? coderScroll)
+    const resolvedPane: "orchestrator" | "coder" = box === coderScroll ? "coder" : "orchestrator"
+    return { pane: resolvedPane, box }
+  }
+
+  function setPaneAway(pane: "orchestrator" | "coder", away: boolean) {
+    if (pane === "coder") {
+      setCoderAway(away)
+      return
+    }
+    setOrchAway(away)
+  }
+
+  function scrollActivePane(delta: number, paneOverride?: "orchestrator" | "coder") {
+    const { pane, box } = resolveScrollTarget(paneOverride)
+    if (!box || box.isDestroyed) return
+    if (delta < 0) {
+      box.stickyScroll = false
+      box.scrollBy(delta)
+      setPaneAway(pane, true)
+      return
+    }
+    box.scrollBy(delta)
+    const atBottom = box.scrollTop + box.viewport.height >= box.scrollHeight - 1
+    if (atBottom) {
+      box.stickyScroll = true
+      setPaneAway(pane, false)
+    }
+  }
+
+  function scrollPaneToBottom(pane: "orchestrator" | "coder") {
+    const { box } = resolveScrollTarget(pane)
+    if (!box || box.isDestroyed) return
+    box.stickyScroll = true
+    box.scrollTo(box.scrollHeight)
+    setPaneAway(pane, false)
+  }
+
+  function pageDelta(fraction: number, sign: 1 | -1) {
+    const { box } = resolveScrollTarget()
+    const height = box && !box.isDestroyed ? box.viewport.height : 16
+    return sign * Math.max(4, Math.floor(height * fraction))
+  }
+
   function submit() {
     if (!textarea || textarea.isDestroyed) return
     const raw = textarea.plainText.trim()
     if (!raw) return
-    setPromptHistory((prev) => {
-      if (prev[prev.length - 1] === raw) return prev
-      return [...prev.slice(-49), raw]
-    })
-    setHistoryIndex(-1)
-    setHistoryDraft("")
+    void history.append({ ...emptyPrompt(), text: raw })
     textarea.setText("")
     setInputText("")
     setSlashDismissed(false)
@@ -936,8 +1038,9 @@ export function BatonWorkspace() {
   }
 
   Keymap.createLayer(() => ({
-    mode: "base",
-    enabled: () => slashPopupOpen() && dialog.stack.length === 0 && !pendingPermission(),
+    target: textareaTarget,
+    enabled: () =>
+      textareaTarget() !== undefined && slashPopupOpen() && dialog.stack.length === 0 && !pendingPermission(),
     priority: 10,
     commands: [
       {
@@ -997,6 +1100,78 @@ export function BatonWorkspace() {
         title: "Dismiss slash menu",
         group: "Baton",
         run: () => setSlashDismissed(true),
+      },
+    ],
+  }))
+
+  Keymap.createLayer(() => ({
+    mode: "global",
+    enabled: () => dialog.stack.length === 0 && !pendingPermission(),
+    priority: 3,
+    commands: [
+      {
+        id: "session.page.up",
+        title: "Scroll pane page up",
+        group: "Baton",
+        run: () => scrollActivePane(pageDelta(0.5, -1)),
+      },
+      {
+        id: "session.page.down",
+        title: "Scroll pane page down",
+        group: "Baton",
+        run: () => scrollActivePane(pageDelta(0.5, 1)),
+      },
+      {
+        id: "session.half.page.up",
+        title: "Scroll pane half page up",
+        group: "Baton",
+        run: () => scrollActivePane(pageDelta(0.25, -1)),
+      },
+      {
+        id: "session.half.page.down",
+        title: "Scroll pane half page down",
+        group: "Baton",
+        run: () => scrollActivePane(pageDelta(0.25, 1)),
+      },
+      {
+        id: "session.line.up",
+        title: "Scroll pane line up",
+        group: "Baton",
+        run: () => scrollActivePane(-3),
+      },
+      {
+        id: "session.line.down",
+        title: "Scroll pane line down",
+        group: "Baton",
+        run: () => scrollActivePane(3),
+      },
+      {
+        id: "baton.scroll.up",
+        bind: "shift+up",
+        title: "Scroll active pane up",
+        group: "Baton",
+        run: () => scrollActivePane(-4),
+      },
+      {
+        id: "baton.scroll.down",
+        bind: "shift+down",
+        title: "Scroll active pane down",
+        group: "Baton",
+        run: () => scrollActivePane(4),
+      },
+      {
+        id: "baton.scroll.page_up",
+        bind: "alt+up",
+        title: "Scroll active pane up (alt)",
+        group: "Baton",
+        run: () => scrollActivePane(pageDelta(0.5, -1)),
+      },
+      {
+        id: "baton.scroll.page_down",
+        bind: "alt+down",
+        title: "Scroll active pane down (alt)",
+        group: "Baton",
+        run: () => scrollActivePane(pageDelta(0.5, 1)),
       },
     ],
   }))
@@ -1115,61 +1290,52 @@ export function BatonWorkspace() {
   }))
 
   Keymap.createLayer(() => ({
-    mode: "base",
+    target: textareaTarget,
     enabled: () =>
-      !slashPopupOpen() &&
-      !inputText().includes("\n") &&
-      promptHistory().length > 0 &&
-      dialog.stack.length === 0 &&
-      !pendingPermission(),
+      textareaTarget() !== undefined && !slashPopupOpen() && dialog.stack.length === 0 && !pendingPermission(),
     priority: 5,
     commands: [
       {
-        id: "baton.history.prev",
-        bind: "up",
+        id: "prompt.history.previous",
         title: "Previous prompt",
         group: "Baton",
         run: () => {
-          const hist = promptHistory()
-          if (hist.length === 0 || !textarea || textarea.isDestroyed) return
-          const cur = historyIndex()
-          if (cur === -1) {
-            setHistoryDraft(textarea.plainText)
+          if (!textarea || textarea.isDestroyed) return false
+          const visualRow = textarea.scrollY + textarea.visualCursor.visualRow
+          if (visualRow > 0) {
+            textarea.moveCursorUp()
+            return
           }
-          const next = cur === -1 ? hist.length - 1 : Math.max(0, cur - 1)
-          const item = hist[next]
-          if (item === undefined) return
-          setHistoryIndex(next)
-          textarea.setText(item)
+          const item = history.move(-1, textarea.plainText)
+          if (!item) return false
+          applyingHistory = true
+          textarea.setText(item.text)
           textarea.gotoLineEnd()
-          setInputText(item)
+          setInputText(item.text)
           setSlashDismissed(true)
+          applyingHistory = false
         },
       },
       {
-        id: "baton.history.next",
-        bind: "down",
+        id: "prompt.history.next",
         title: "Next prompt",
         group: "Baton",
         run: () => {
-          const cur = historyIndex()
-          if (cur === -1 || !textarea || textarea.isDestroyed) return
-          const hist = promptHistory()
-          const next = cur + 1
-          if (next >= hist.length) {
-            const draft = historyDraft()
-            setHistoryIndex(-1)
-            textarea.setText(draft)
-            textarea.gotoLineEnd()
-            setInputText(draft)
+          if (!textarea || textarea.isDestroyed) return false
+          const totalLines = textarea.editorView.getTotalVirtualLineCount()
+          const visualRow = textarea.scrollY + textarea.visualCursor.visualRow
+          if (visualRow < Math.max(0, totalLines - 1)) {
+            textarea.moveCursorDown()
             return
           }
-          const item = hist[next]
-          if (item === undefined) return
-          setHistoryIndex(next)
-          textarea.setText(item)
+          const item = history.move(1, textarea.plainText)
+          if (!item) return false
+          applyingHistory = true
+          textarea.setText(item.text)
           textarea.gotoLineEnd()
-          setInputText(item)
+          setInputText(item.text)
+          setSlashDismissed(true)
+          applyingHistory = false
         },
       },
     ],
@@ -1367,6 +1533,7 @@ export function BatonWorkspace() {
               minWidth={0}
               minHeight={0}
               flexDirection="column"
+              onMouseUp={() => setScrollPane("orchestrator")}
               border={["top", "right", "bottom", "left"]}
               customBorderChars={SplitBorder.customBorderChars}
               borderColor={
@@ -1381,16 +1548,29 @@ export function BatonWorkspace() {
                 <text fg={orchestratorAccent()} attributes={TextAttributes.BOLD} wrapMode="none" flexShrink={1}>
                   {`${providerIcon(baton.state.orchestratorModel ?? undefined)} ORCHESTRATOR · ${formatModel(baton.state.orchestratorModel, Math.max(16, Math.floor(dimensions().width / 4) - 10))}`}
                 </text>
-                <Show
-                  when={orchestratorBusy()}
-                  fallback={
-                    <text fg={theme.text.faint} wrapMode="none" flexShrink={0}>
-                      {zoomTarget() === "orchestrator" ? "[Zoomed]" : "Architect"}
-                    </text>
-                  }
-                >
-                  <Spinner color={orchestratorAccent()}>Thinking</Spinner>
-                </Show>
+                <box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
+                  <Show when={orchAway()}>
+                    <box onMouseUp={() => scrollPaneToBottom("orchestrator")}>
+                      <text fg={theme.text.action.primary.base} wrapMode="none">[↓ Live]</text>
+                    </box>
+                  </Show>
+                  <box onMouseUp={() => { setScrollPane("orchestrator"); scrollActivePane(-6, "orchestrator") }}>
+                    <text fg={theme.text.faint} wrapMode="none">[▲]</text>
+                  </box>
+                  <box onMouseUp={() => { setScrollPane("orchestrator"); scrollActivePane(6, "orchestrator") }}>
+                    <text fg={theme.text.faint} wrapMode="none">[▼]</text>
+                  </box>
+                  <Show
+                    when={orchestratorBusy()}
+                    fallback={
+                      <text fg={theme.text.faint} wrapMode="none">
+                        {zoomTarget() === "orchestrator" ? "[Zoomed]" : "Architect"}
+                      </text>
+                    }
+                  >
+                    <Spinner color={orchestratorAccent()}>Thinking</Spinner>
+                  </Show>
+                </box>
               </box>
               <Show
                 when={!useCliOrchestrator()}
@@ -1401,6 +1581,9 @@ export function BatonWorkspace() {
                     emptyHint="Type a task below to start a Baton handoff, or press Ctrl+O / Ctrl+U to change subscription."
                     accentColor={orchestratorAccent}
                     orchestratorAccent={orchestratorAccent}
+                    scrollRef={(box) => (orchScroll = box)}
+                    onScrollFocus={() => setScrollPane("orchestrator")}
+                    onAwayChange={setOrchAway}
                   />
                 }
               >
@@ -1414,6 +1597,9 @@ export function BatonWorkspace() {
                   showCode={showCode}
                   onToggleThinking={() => setShowThinking((v) => !v)}
                   onOpenDiff={openDiffDrawer}
+                  scrollRef={(box) => (orchScroll = box)}
+                  onScrollFocus={() => setScrollPane("orchestrator")}
+                  onAwayChange={setOrchAway}
                 />
               </Show>
             </box>
@@ -1427,6 +1613,7 @@ export function BatonWorkspace() {
               minWidth={0}
               minHeight={0}
               flexDirection="column"
+              onMouseUp={() => setScrollPane("coder")}
               border={["top", "right", "bottom", "left"]}
               customBorderChars={SplitBorder.customBorderChars}
               borderColor={coderBusy() || baton.state.phase === "coding" ? coderAccent() : theme.border.base}
@@ -1437,16 +1624,29 @@ export function BatonWorkspace() {
                 <text fg={coderAccent()} attributes={TextAttributes.BOLD} wrapMode="none" flexShrink={1}>
                   {`${providerIcon(baton.state.coderModel ?? undefined)} LOCAL CODER · ${formatModel(baton.state.coderModel, Math.max(16, Math.floor(dimensions().width / 4) - 10))}`}
                 </text>
-                <Show
-                  when={coderBusy()}
-                  fallback={
-                    <text fg={theme.text.faint} wrapMode="none" flexShrink={0}>
-                      {zoomTarget() === "coder" ? "[Zoomed]" : "Editor"}
-                    </text>
-                  }
-                >
-                  <Spinner color={coderAccent()}>Editing</Spinner>
-                </Show>
+                <box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
+                  <Show when={coderAway()}>
+                    <box onMouseUp={() => scrollPaneToBottom("coder")}>
+                      <text fg={theme.text.action.primary.base} wrapMode="none">[↓ Live]</text>
+                    </box>
+                  </Show>
+                  <box onMouseUp={() => { setScrollPane("coder"); scrollActivePane(-6, "coder") }}>
+                    <text fg={theme.text.faint} wrapMode="none">[▲]</text>
+                  </box>
+                  <box onMouseUp={() => { setScrollPane("coder"); scrollActivePane(6, "coder") }}>
+                    <text fg={theme.text.faint} wrapMode="none">[▼]</text>
+                  </box>
+                  <Show
+                    when={coderBusy()}
+                    fallback={
+                      <text fg={theme.text.faint} wrapMode="none">
+                        {zoomTarget() === "coder" ? "[Zoomed]" : "Editor"}
+                      </text>
+                    }
+                  >
+                    <Spinner color={coderAccent()}>Editing</Spinner>
+                  </Show>
+                </box>
               </box>
               <Show
                 when={!useCliCoder()}
@@ -1457,6 +1657,9 @@ export function BatonWorkspace() {
                     emptyHint="Applies plans directly in the workspace via your CLI subscription. Press Ctrl+K / Ctrl+U to switch."
                     accentColor={coderAccent}
                     orchestratorAccent={orchestratorAccent}
+                    scrollRef={(box) => (coderScroll = box)}
+                    onScrollFocus={() => setScrollPane("coder")}
+                    onAwayChange={setCoderAway}
                   />
                 }
               >
@@ -1470,6 +1673,9 @@ export function BatonWorkspace() {
                   showCode={showCode}
                   onToggleThinking={() => setShowThinking((v) => !v)}
                   onOpenDiff={openDiffDrawer}
+                  scrollRef={(box) => (coderScroll = box)}
+                  onScrollFocus={() => setScrollPane("coder")}
+                  onAwayChange={setCoderAway}
                 />
               </Show>
             </box>
@@ -1854,9 +2060,11 @@ export function BatonWorkspace() {
             wrapMode="word"
             ref={(val: TextareaRenderable) => {
               textarea = val
+              setTextareaTarget(val)
             }}
             onContentChange={() => {
               if (!textarea || textarea.isDestroyed) return
+              if (!applyingHistory) history.reset()
               setInputText(textarea.plainText)
               setSlashDismissed(false)
               setSlashIndex(0)
