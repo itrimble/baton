@@ -3,6 +3,7 @@ import type { SessionMessageAssistantTool } from "@opencode/client"
 import { filterSlashCommands, resolveSlashCommand } from "./commands"
 import {
   computeComposerHeight,
+  computePaneLayout,
   computeSplitGrow,
   extractStreamingJsonString,
   formatAssistantDisplay,
@@ -244,15 +245,64 @@ llamacpp:requests_processing 1
   it("resolves and filters zoom, split, thinking, keep, and revert slash commands", () => {
     expect(resolveSlashCommand("zoom")?.name).toBe("zoom")
     expect(resolveSlashCommand("split")?.name).toBe("split")
+    expect(resolveSlashCommand("collapse")?.name).toBe("collapse")
+    expect(resolveSlashCommand("expand")?.name).toBe("collapse")
     expect(resolveSlashCommand("think")?.name).toBe("thinking")
     expect(resolveSlashCommand("accept")?.name).toBe("keep")
     expect(resolveSlashCommand("revert")?.name).toBe("revert")
 
     expect(filterSlashCommands("/zoo", 5).map((cmd) => cmd.name)).toContain("zoom")
     expect(filterSlashCommands("/spl", 5).map((cmd) => cmd.name)).toContain("split")
+    expect(filterSlashCommands("/col", 5).map((cmd) => cmd.name)).toContain("collapse")
+    expect(filterSlashCommands("/exp", 5).map((cmd) => cmd.name)).toContain("collapse")
     expect(resolveSlashCommand("exit")?.name).toBe("exit")
     expect(resolveSlashCommand("quit")?.name).toBe("exit")
     expect(resolveSlashCommand("q")?.name).toBe("exit")
     expect(filterSlashCommands("/qu", 5).map((cmd) => cmd.name)).toContain("exit")
+  })
+
+  it("computes pane render modes across collapse and zoom states", () => {
+    expect(computePaneLayout({ zoomTarget: "none", orchestratorCollapsed: false, coderCollapsed: false })).toEqual({
+      splitContainerVisible: true,
+      dualCollapsedBar: false,
+      drawerFullHeight: false,
+      orchestrator: "expanded",
+      coder: "expanded",
+    })
+    expect(computePaneLayout({ zoomTarget: "none", orchestratorCollapsed: true, coderCollapsed: false })).toEqual({
+      splitContainerVisible: true,
+      dualCollapsedBar: false,
+      drawerFullHeight: false,
+      orchestrator: "collapsed",
+      coder: "expanded",
+    })
+    expect(computePaneLayout({ zoomTarget: "none", orchestratorCollapsed: false, coderCollapsed: true })).toEqual({
+      splitContainerVisible: true,
+      dualCollapsedBar: false,
+      drawerFullHeight: false,
+      orchestrator: "expanded",
+      coder: "collapsed",
+    })
+    expect(computePaneLayout({ zoomTarget: "none", orchestratorCollapsed: true, coderCollapsed: true })).toEqual({
+      splitContainerVisible: false,
+      dualCollapsedBar: true,
+      drawerFullHeight: true,
+      orchestrator: "collapsed",
+      coder: "collapsed",
+    })
+    expect(computePaneLayout({ zoomTarget: "orchestrator", orchestratorCollapsed: true, coderCollapsed: true })).toEqual({
+      splitContainerVisible: true,
+      dualCollapsedBar: false,
+      drawerFullHeight: false,
+      orchestrator: "expanded",
+      coder: "hidden",
+    })
+    expect(computePaneLayout({ zoomTarget: "diff", orchestratorCollapsed: false, coderCollapsed: false })).toEqual({
+      splitContainerVisible: false,
+      dualCollapsedBar: false,
+      drawerFullHeight: true,
+      orchestrator: "hidden",
+      coder: "hidden",
+    })
   })
 })

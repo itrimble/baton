@@ -165,6 +165,13 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
     category: "Relay & Actions",
   },
   {
+    name: "collapse",
+    aliases: ["fold", "hide", "expand"],
+    usage: "/collapse [orch|coder|both|none]",
+    description: "Collapse or expand Orchestrator / Coder panes (Alt+1 / Alt+2)",
+    category: "Relay & Actions",
+  },
+  {
     name: "thinking",
     usage: "/thinking",
     description: "Toggle model reasoning visibility in panes (Ctrl+E)",

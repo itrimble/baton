@@ -5,6 +5,15 @@ import type { BatonTask, BatonVerdict } from "./types"
 
 export type SplitBias = "balanced" | "orchestrator" | "coder"
 export type ZoomTarget = "none" | "orchestrator" | "coder" | "diff"
+export type PaneRenderMode = "expanded" | "collapsed" | "hidden"
+
+export type BatonPaneLayout = {
+  splitContainerVisible: boolean
+  dualCollapsedBar: boolean
+  drawerFullHeight: boolean
+  orchestrator: PaneRenderMode
+  coder: PaneRenderMode
+}
 
 export type FormattedAssistantDisplay = {
   body: string
@@ -536,4 +545,54 @@ export function computeSplitGrow(bias: SplitBias): { orchestrator: number; coder
   if (bias === "orchestrator") return { orchestrator: 2, coder: 1 }
   if (bias === "coder") return { orchestrator: 1, coder: 2 }
   return { orchestrator: 1, coder: 1 }
+}
+
+export function computePaneLayout(input: {
+  zoomTarget: ZoomTarget
+  orchestratorCollapsed: boolean
+  coderCollapsed: boolean
+}): BatonPaneLayout {
+  if (input.zoomTarget === "diff") {
+    return {
+      splitContainerVisible: false,
+      dualCollapsedBar: false,
+      drawerFullHeight: true,
+      orchestrator: "hidden",
+      coder: "hidden",
+    }
+  }
+  if (input.zoomTarget === "orchestrator") {
+    return {
+      splitContainerVisible: true,
+      dualCollapsedBar: false,
+      drawerFullHeight: false,
+      orchestrator: "expanded",
+      coder: "hidden",
+    }
+  }
+  if (input.zoomTarget === "coder") {
+    return {
+      splitContainerVisible: true,
+      dualCollapsedBar: false,
+      drawerFullHeight: false,
+      orchestrator: "hidden",
+      coder: "expanded",
+    }
+  }
+  if (input.orchestratorCollapsed && input.coderCollapsed) {
+    return {
+      splitContainerVisible: false,
+      dualCollapsedBar: true,
+      drawerFullHeight: true,
+      orchestrator: "collapsed",
+      coder: "collapsed",
+    }
+  }
+  return {
+    splitContainerVisible: true,
+    dualCollapsedBar: false,
+    drawerFullHeight: false,
+    orchestrator: input.orchestratorCollapsed ? "collapsed" : "expanded",
+    coder: input.coderCollapsed ? "collapsed" : "expanded",
+  }
 }

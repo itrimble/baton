@@ -10,7 +10,7 @@ import {
   Switch,
   type ParentProps,
 } from "solid-js"
-import { TextAttributes, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
+import { TextAttributes, type RGBA, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import type { SessionMessageInfo } from "@opencode/client"
 import { useBaton } from "../../context/baton"
 import { useData } from "../../context/data"
@@ -48,6 +48,7 @@ import { cliHarnessDisplayName, isCliHarnessModel } from "../../baton/subscripti
 import { filterSlashCommands, resolveSlashCommand } from "../../baton/commands"
 import {
   computeComposerHeight,
+  computePaneLayout,
   computeSplitGrow,
   formatAssistantDisplay,
   formatToolCodePreview,
@@ -508,6 +509,84 @@ function taskMarker(status: BatonTask["status"]): string {
   }
 }
 
+function CollapsedPaneControl(props: {
+  wide: boolean
+  shortTitle: string
+  fullTitle: string
+  hotkeyHint: string
+  icon: string
+  accent: RGBA
+  busy: boolean
+  busyLabel: string
+  tick: number
+  onExpand: () => void
+}) {
+  const theme = useTheme()
+  return (
+    <Show
+      when={props.wide}
+      fallback={
+        <box
+          flexShrink={0}
+          height={3}
+          flexDirection="row"
+          justifyContent="space-between"
+          alignItems="center"
+          gap={1}
+          onMouseUp={props.onExpand}
+          border={["top", "right", "bottom", "left"]}
+          customBorderChars={SplitBorder.customBorderChars}
+          borderColor={props.busy ? props.accent : theme.border.base}
+          paddingLeft={1}
+          paddingRight={1}
+        >
+          <text fg={props.accent} attributes={TextAttributes.BOLD} wrapMode="none" flexShrink={1}>
+            {`[+] ${props.icon} ${props.fullTitle}`}
+          </text>
+          <Show
+            when={props.busy}
+            fallback={
+              <text fg={theme.text.faint} wrapMode="none" flexShrink={0}>
+                {props.hotkeyHint}
+              </text>
+            }
+          >
+            <Spinner color={props.accent}>{props.busyLabel}</Spinner>
+          </Show>
+        </box>
+      }
+    >
+      <box
+        flexShrink={0}
+        flexGrow={0}
+        width={5}
+        flexDirection="column"
+        alignItems="center"
+        justifyContent="space-between"
+        onMouseUp={props.onExpand}
+        border={["top", "right", "bottom", "left"]}
+        customBorderChars={SplitBorder.customBorderChars}
+        borderColor={props.busy ? props.accent : theme.border.base}
+      >
+        <box flexDirection="column" alignItems="center">
+          <text fg={theme.text.action.primary.base} attributes={TextAttributes.BOLD} wrapMode="none">
+            [+]
+          </text>
+          <text fg={props.accent} attributes={TextAttributes.BOLD} wrapMode="none">
+            {props.icon}
+          </text>
+          <text fg={props.accent} attributes={TextAttributes.BOLD} wrapMode="none">
+            {props.shortTitle}
+          </text>
+        </box>
+        <text fg={props.busy ? props.accent : theme.text.faint} wrapMode="none">
+          {props.busy ? (RELAY_DOTS[props.tick % RELAY_DOTS.length] ?? "*") : "·"}
+        </text>
+      </box>
+    </Show>
+  )
+}
+
 export function BatonWorkspace() {
   const baton = useBaton()
   const data = useData()
@@ -527,6 +606,8 @@ export function BatonWorkspace() {
   const [showThinking, setShowThinking] = createSignal(false)
   const [showCode, setShowCode] = createSignal(true)
   const [zoomTarget, setZoomTarget] = createSignal<ZoomTarget>("none")
+  const [orchCollapsed, setOrchCollapsed] = createSignal(false)
+  const [coderCollapsed, setCoderCollapsed] = createSignal(false)
   const [splitBias, setSplitBias] = createSignal<SplitBias>("balanced")
   const [animTick, setAnimTick] = createSignal(0)
   const [nowMs, setNowMs] = createSignal(Date.now())
@@ -548,9 +629,42 @@ export function BatonWorkspace() {
   const compactHeader = createMemo(() => dimensions().width < 118)
   const composerHeight = createMemo(() => computeComposerHeight(inputText(), Math.max(24, dimensions().width - 8)))
   const splitGrow = createMemo(() => computeSplitGrow(splitBias()))
+  const paneLayout = createMemo(() =>
+    computePaneLayout({
+      zoomTarget: zoomTarget(),
+      orchestratorCollapsed: orchCollapsed(),
+      coderCollapsed: coderCollapsed(),
+    }),
+  )
   const orchestratorAccent = () => theme.categorical[0][500]
   const coderAccent = () => (theme.categorical[1] ?? theme.categorical[0])[500]
   const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
+
+  function setPaneCollapsed(pane: "orchestrator" | "coder", collapsed: boolean) {
+    if (pane === "orchestrator") {
+      setOrchCollapsed(collapsed)
+      if (collapsed) {
+        if (zoomTarget() === "orchestrator") setZoomTarget("none")
+        if (!coderCollapsed() && scrollPane() === "orchestrator") setScrollPane("coder")
+        return
+      }
+      if (zoomTarget() === "coder" || zoomTarget() === "diff") setZoomTarget("none")
+      return
+    }
+    setCoderCollapsed(collapsed)
+    if (collapsed) {
+      if (zoomTarget() === "coder") setZoomTarget("none")
+      if (!orchCollapsed() && scrollPane() === "coder") setScrollPane("orchestrator")
+      return
+    }
+    if (zoomTarget() === "orchestrator" || zoomTarget() === "diff") setZoomTarget("none")
+  }
+
+  function togglePaneCollapse(pane: "orchestrator" | "coder") {
+    const next = pane === "orchestrator" ? !orchCollapsed() : !coderCollapsed()
+    setPaneCollapsed(pane, next)
+    if (orchCollapsed() && coderCollapsed()) setDrawerOpen(true)
+  }
 
   function openDiffDrawer() {
     setDrawerOpen(true)
@@ -902,6 +1016,55 @@ export function BatonWorkspace() {
         toast.show({ variant: "warning", message: "Usage: /split [orch|coder|even]" })
         return
       }
+      case "collapse": {
+        const lower = arg.toLowerCase()
+        if (!lower) {
+          if (orchCollapsed() || coderCollapsed()) {
+            setPaneCollapsed("orchestrator", false)
+            setPaneCollapsed("coder", false)
+            return
+          }
+          toast.show({ variant: "info", message: "Usage: /collapse [orch|coder|both|none] (or Alt+1 / Alt+2)" })
+          return
+        }
+        if (lower === "orch" || lower === "orchestrator") {
+          setPaneCollapsed("orchestrator", true)
+          if (coderCollapsed()) setDrawerOpen(true)
+          return
+        }
+        if (lower === "coder" || lower === "local") {
+          setPaneCollapsed("coder", true)
+          if (orchCollapsed()) setDrawerOpen(true)
+          return
+        }
+        if (lower === "both") {
+          setPaneCollapsed("orchestrator", true)
+          setPaneCollapsed("coder", true)
+          setDrawerOpen(true)
+          return
+        }
+        if (lower === "none" || lower === "off" || lower === "reset" || lower === "expand" || lower === "all") {
+          setPaneCollapsed("orchestrator", false)
+          setPaneCollapsed("coder", false)
+          return
+        }
+        toast.show({ variant: "warning", message: "Usage: /collapse [orch|coder|both|none]" })
+        return
+      }
+      case "expand": {
+        const lower = arg.toLowerCase()
+        if (lower === "orch" || lower === "orchestrator") {
+          setPaneCollapsed("orchestrator", false)
+          return
+        }
+        if (lower === "coder" || lower === "local") {
+          setPaneCollapsed("coder", false)
+          return
+        }
+        setPaneCollapsed("orchestrator", false)
+        setPaneCollapsed("coder", false)
+        return
+      }
       case "thinking":
       case "think":
       case "reasoning":
@@ -944,13 +1107,20 @@ export function BatonWorkspace() {
   }
 
   function resolveScrollTarget(paneOverride?: "orchestrator" | "coder") {
-    const pane =
+    const layout = paneLayout()
+    const preferred =
       paneOverride ??
       (zoomTarget() === "orchestrator"
         ? "orchestrator"
         : zoomTarget() === "coder"
           ? "coder"
           : scrollPane())
+    const pane =
+      preferred === "orchestrator" && layout.orchestrator !== "expanded" && layout.coder === "expanded"
+        ? "coder"
+        : preferred === "coder" && layout.coder !== "expanded" && layout.orchestrator === "expanded"
+          ? "orchestrator"
+          : preferred
     const box = pane === "coder" ? (coderScroll ?? orchScroll) : (orchScroll ?? coderScroll)
     const resolvedPane: "orchestrator" | "coder" = box === coderScroll ? "coder" : "orchestrator"
     return { pane: resolvedPane, box }
@@ -1007,7 +1177,8 @@ export function BatonWorkspace() {
     if (raw.startsWith("/")) {
       const [cmd, ...rest] = raw.slice(1).split(/\s+/)
       const arg = rest.join(" ").trim()
-      const exact = resolveSlashCommand(cmd ?? "")
+      const rawCmd = (cmd ?? "").toLowerCase()
+      const exact = resolveSlashCommand(rawCmd)
       if (!exact && !arg && slashPopupOpen()) {
         const highlighted = slashMatches()[slashIndex()]
         if (highlighted) {
@@ -1023,7 +1194,7 @@ export function BatonWorkspace() {
         fillCommand(`/${exact.name} `)
         return
       }
-      runSlashCommand(exact?.name ?? cmd ?? "", arg)
+      runSlashCommand(rawCmd === "expand" ? "expand" : (exact?.name ?? rawCmd), arg)
       return
     }
 
@@ -1286,6 +1457,20 @@ export function BatonWorkspace() {
         group: "Baton",
         run: () => stepSplit("right"),
       },
+      {
+        id: "baton.collapse.orchestrator",
+        bind: "alt+1",
+        title: "Collapse or expand Orchestrator pane",
+        group: "Baton",
+        run: () => togglePaneCollapse("orchestrator"),
+      },
+      {
+        id: "baton.collapse.coder",
+        bind: "alt+2",
+        title: "Collapse or expand Coder pane",
+        group: "Baton",
+        run: () => togglePaneCollapse("coder"),
+      },
     ],
   }))
 
@@ -1521,13 +1706,66 @@ export function BatonWorkspace() {
         <BatonPipeline phase={baton.state.phase} maxWidth={dimensions().width} />
       </Show>
 
+      {/* Compact dual-pane restore strip when both panes are collapsed */}
+      <Show when={paneLayout().dualCollapsedBar}>
+        <box
+          flexShrink={0}
+          height={3}
+          flexDirection="row"
+          justifyContent="space-between"
+          alignItems="center"
+          gap={2}
+          border={["top", "right", "bottom", "left"]}
+          customBorderChars={SplitBorder.customBorderChars}
+          borderColor={theme.border.base}
+          paddingLeft={1}
+          paddingRight={1}
+        >
+          <box flexDirection="row" gap={2} alignItems="center" flexShrink={1}>
+            <box onMouseUp={() => setPaneCollapsed("orchestrator", false)}>
+              <text fg={orchestratorAccent()} attributes={TextAttributes.BOLD} wrapMode="none">
+                {`[+] ${providerIcon(baton.state.orchestratorModel ?? undefined)} ORCHESTRATOR${orchestratorBusy() ? " (Thinking)" : ""}`}
+              </text>
+            </box>
+            <box onMouseUp={() => setPaneCollapsed("coder", false)}>
+              <text fg={coderAccent()} attributes={TextAttributes.BOLD} wrapMode="none">
+                {`[+] ${providerIcon(baton.state.coderModel ?? undefined)} LOCAL CODER${coderBusy() ? " (Editing)" : ""}`}
+              </text>
+            </box>
+          </box>
+          <box
+            onMouseUp={() => {
+              setPaneCollapsed("orchestrator", false)
+              setPaneCollapsed("coder", false)
+            }}
+            flexShrink={0}
+          >
+            <text fg={theme.text.action.primary.base} wrapMode="none">[Expand Both]</text>
+          </box>
+        </box>
+      </Show>
+
       {/* Dual-Pane Split Viewport */}
-      <Show when={zoomTarget() !== "diff"}>
+      <Show when={paneLayout().splitContainerVisible}>
         <box flexGrow={1} minHeight={3} overflow="hidden" flexDirection={wide() ? "row" : "column"} gap={1} paddingTop={0}>
           {/* Left/Top Pane: Cloud Orchestrator */}
-          <Show when={zoomTarget() !== "coder"}>
+          <Show when={paneLayout().orchestrator === "collapsed"}>
+            <CollapsedPaneControl
+              wide={wide()}
+              shortTitle="ORC"
+              fullTitle={`ORCHESTRATOR · ${formatModel(baton.state.orchestratorModel, 24)}`}
+              hotkeyHint="[Alt+1]"
+              icon={providerIcon(baton.state.orchestratorModel ?? undefined)}
+              accent={orchestratorAccent()}
+              busy={orchestratorBusy()}
+              busyLabel="Thinking"
+              tick={animTick()}
+              onExpand={() => setPaneCollapsed("orchestrator", false)}
+            />
+          </Show>
+          <Show when={paneLayout().orchestrator === "expanded"}>
             <box
-              flexGrow={zoomTarget() === "orchestrator" ? 1 : splitGrow().orchestrator}
+              flexGrow={zoomTarget() === "orchestrator" || paneLayout().coder === "collapsed" ? 1 : splitGrow().orchestrator}
               flexBasis={0}
               minWidth={0}
               minHeight={0}
@@ -1558,6 +1796,9 @@ export function BatonWorkspace() {
                   </box>
                   <box onMouseUp={() => { setScrollPane("orchestrator"); scrollActivePane(6, "orchestrator") }}>
                     <text fg={theme.text.faint} wrapMode="none">[▼]</text>
+                  </box>
+                  <box onMouseUp={() => { setPaneCollapsed("orchestrator", true); if (coderCollapsed()) setDrawerOpen(true) }}>
+                    <text fg={theme.text.faint} wrapMode="none">[–]</text>
                   </box>
                   <Show
                     when={orchestratorBusy()}
@@ -1605,9 +1846,23 @@ export function BatonWorkspace() {
           </Show>
 
           {/* Right/Bottom Pane: Local Coder */}
-          <Show when={zoomTarget() !== "orchestrator"}>
+          <Show when={paneLayout().coder === "collapsed"}>
+            <CollapsedPaneControl
+              wide={wide()}
+              shortTitle="CDR"
+              fullTitle={`LOCAL CODER · ${formatModel(baton.state.coderModel, 24)}`}
+              hotkeyHint="[Alt+2]"
+              icon={providerIcon(baton.state.coderModel ?? undefined)}
+              accent={coderAccent()}
+              busy={coderBusy()}
+              busyLabel="Editing"
+              tick={animTick()}
+              onExpand={() => setPaneCollapsed("coder", false)}
+            />
+          </Show>
+          <Show when={paneLayout().coder === "expanded"}>
             <box
-              flexGrow={zoomTarget() === "coder" ? 1 : splitGrow().coder}
+              flexGrow={zoomTarget() === "coder" || paneLayout().orchestrator === "collapsed" ? 1 : splitGrow().coder}
               flexBasis={0}
               minWidth={0}
               minHeight={0}
@@ -1634,6 +1889,9 @@ export function BatonWorkspace() {
                   </box>
                   <box onMouseUp={() => { setScrollPane("coder"); scrollActivePane(6, "coder") }}>
                     <text fg={theme.text.faint} wrapMode="none">[▼]</text>
+                  </box>
+                  <box onMouseUp={() => { setPaneCollapsed("coder", true); if (orchCollapsed()) setDrawerOpen(true) }}>
+                    <text fg={theme.text.faint} wrapMode="none">[–]</text>
                   </box>
                   <Show
                     when={coderBusy()}
@@ -1685,7 +1943,7 @@ export function BatonWorkspace() {
       {/* Shared State Drawer */}
       <box
         flexShrink={0}
-        flexGrow={zoomTarget() === "diff" ? 1 : 0}
+        flexGrow={paneLayout().drawerFullHeight ? 1 : 0}
         flexDirection="column"
         border={["top", "right", "bottom", "left"]}
         customBorderChars={SplitBorder.customBorderChars}
@@ -1694,7 +1952,7 @@ export function BatonWorkspace() {
         paddingLeft={1}
         paddingRight={1}
         height={
-          zoomTarget() === "diff"
+          paneLayout().drawerFullHeight
             ? undefined
             : drawerOpen()
               ? dimensions().height >= 34
@@ -1772,7 +2030,7 @@ export function BatonWorkspace() {
           </box>
         </box>
 
-        <Show when={drawerOpen() || zoomTarget() === "diff"}>
+        <Show when={drawerOpen() || paneLayout().drawerFullHeight}>
           <scrollbox flexGrow={1} scrollAcceleration={scrollAcceleration()}>
             <Switch>
               <Match when={drawerTab() === "tasks"}>
