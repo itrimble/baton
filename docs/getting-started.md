@@ -6,7 +6,7 @@ Baton runs in a POSIX terminal on macOS or Linux. Start with a trusted repositor
 
 | Method | Command |
 | --- | --- |
-| [Single file](https://itrimble.github.io/baton/baton.pyz) | `python3 -I baton.pyz demo` from the download directory |
+| [Single file](https://baton.remnantsecurity.com/baton.pyz) | `python3 -I baton.pyz demo` from the download directory |
 | uv | `uv tool install git+https://github.com/itrimble/baton.git` |
 | pipx | `pipx install git+https://github.com/itrimble/baton.git` |
 | From Git | Clone, then run `python3 -I scripts/try.py demo` from the checkout |
@@ -24,7 +24,7 @@ baton demo --dashboard
 cd ..
 ```
 
-The downloadable archive uses the standard library. Compare its hash with the [published checksum](https://itrimble.github.io/baton/baton.pyz.sha256) using `shasum -a 256 -c baton.pyz.sha256` or `sha256sum -c baton.pyz.sha256` in that folder. For a single terminal session, a shell function lets you use the shorter commands below.
+The downloadable archive uses the standard library. Compare its hash with the [published checksum](https://baton.remnantsecurity.com/baton.pyz.sha256) using `shasum -a 256 -c baton.pyz.sha256` or `sha256sum -c baton.pyz.sha256` in that folder. For a single terminal session, a shell function lets you use the shorter commands below.
 
 ```sh
 # Run from the folder containing the verified download.

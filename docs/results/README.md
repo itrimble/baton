@@ -4,7 +4,7 @@ On December 17, 2026, I ran eight deliberately small Python tasks. Each started 
 
 My favorite was the cache. Ask for a stored zero and the old code called the factory again. Qwen4 changed one conditional. It’s a useful fix and a lousy reason to claim that an AI can handle an entire codebase.
 
-[![The local model call for the cache change](../../site/public/media/cache-a.webp)](https://itrimble.github.io/baton/replay/cache.html)
+[![The local model call for the cache change](../../site/public/media/cache-a.webp)](https://baton.remnantsecurity.com/replay/cache.html)
 
 *Baton recorded one local call with 540 input tokens and 72 output tokens for the cache change. Captured December 17, 2026.*
 
@@ -12,14 +12,14 @@ My favorite was the cache. Ask for a stored zero and the old code called the fac
 
 | Task and replay | Checks | Tokens in | Tokens out | Local call | Record |
 | --- | ---: | ---: | ---: | ---: | --- |
-| [Empty queue](https://itrimble.github.io/baton/replay/empty.html) | 4 + 2 | 475 | 123 | 1.815 s | [JSON](runs/empty.json) |
-| [Rounding page counts](https://itrimble.github.io/baton/replay/pages.html) | 3 + 2 | 467 | 151 | 2.057 s | [JSON](runs/pages.json) |
-| [Stable tag order](https://itrimble.github.io/baton/replay/tags.html) | 3 + 2 | 484 | 290 | 3.027 s | [JSON](runs/tags.json) |
-| [Exact prefix](https://itrimble.github.io/baton/replay/prefix.html) | 3 + 2 | 473 | 94 | 1.643 s | [JSON](runs/prefix.json) |
-| [Half-open ranges](https://itrimble.github.io/baton/replay/overlap.html) | 4 + 2 | 503 | 269 | 2.923 s | [JSON](runs/overlap.json) |
-| [False values in a cache](https://itrimble.github.io/baton/replay/cache.html) | 4 + 2 | 540 | 72 | 1.364 s | [JSON](runs/cache.json) |
-| [Final character run](https://itrimble.github.io/baton/replay/runs.html) | 3 + 2 | 530 | 218 | 2.164 s | [JSON](runs/runs.json) |
-| [Duration past midnight](https://itrimble.github.io/baton/replay/clock.html) | 3 + 2 | 498 | 145 | 1.911 s | [JSON](runs/clock.json) |
+| [Empty queue](https://baton.remnantsecurity.com/replay/empty.html) | 4 + 2 | 475 | 123 | 1.815 s | [JSON](runs/empty.json) |
+| [Rounding page counts](https://baton.remnantsecurity.com/replay/pages.html) | 3 + 2 | 467 | 151 | 2.057 s | [JSON](runs/pages.json) |
+| [Stable tag order](https://baton.remnantsecurity.com/replay/tags.html) | 3 + 2 | 484 | 290 | 3.027 s | [JSON](runs/tags.json) |
+| [Exact prefix](https://baton.remnantsecurity.com/replay/prefix.html) | 3 + 2 | 473 | 94 | 1.643 s | [JSON](runs/prefix.json) |
+| [Half-open ranges](https://baton.remnantsecurity.com/replay/overlap.html) | 4 + 2 | 503 | 269 | 2.923 s | [JSON](runs/overlap.json) |
+| [False values in a cache](https://baton.remnantsecurity.com/replay/cache.html) | 4 + 2 | 540 | 72 | 1.364 s | [JSON](runs/cache.json) |
+| [Final character run](https://baton.remnantsecurity.com/replay/runs.html) | 3 + 2 | 530 | 218 | 2.164 s | [JSON](runs/runs.json) |
+| [Duration past midnight](https://baton.remnantsecurity.com/replay/clock.html) | 3 + 2 | 498 | 145 | 1.911 s | [JSON](runs/clock.json) |
 | **Total** | **27 + 16** | **3,970** | **1,362** | **16.904 s** | [Summary](local-trials.json) |
 
 **Eight first replies passed.** The median local call was **1.984 seconds**, the average was 2.113 seconds and the range was 1.364 to 3.027 seconds. Each call includes the local adapter’s overhead. These timings exclude planning, Git checks, test execution and review. The timeline in each replay is paced for reading. Its UTC timestamps are the original ones.
