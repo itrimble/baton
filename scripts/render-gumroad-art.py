@@ -46,6 +46,7 @@ MONO_BOLD = [
     str(Path.home() / "Library/Fonts/FiraCodeNerdFontMono-Bold.ttf"),
     "/System/Library/Fonts/SFNSMono.ttf",
     "/System/Library/Fonts/Menlo.ttc",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
 ]
 
 
