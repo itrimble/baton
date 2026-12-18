@@ -139,11 +139,16 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       }, []),
       unread: {},
     })
+    const [retained, setRetained] = createSignal<Record<string, readonly string[]>>({})
     const current = () => (route.data.type === "session" ? root(route.data.sessionID) : undefined)
     createSessionRetention({
       session: data.session,
       current: () => (route.data.type === "session" ? route.data.sessionID : undefined),
-      keep: () => (enabled() ? state().tabs.map((tab) => tab.sessionID) : []),
+      keep: () => {
+        const extra = Object.values(retained()).flat()
+        if (!enabled()) return extra
+        return [...state().tabs.map((tab) => tab.sessionID), ...extra]
+      },
       limit: 3,
     })
     const newTab = createMemo((open = false) => {
@@ -444,6 +449,25 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       select(sessionID: string) {
         if (!enabled()) return
         route.navigate({ type: "session", sessionID: root(sessionID) })
+      },
+      retain(owner: string, sessionIDs: readonly string[]) {
+        setRetained((prev) => {
+          const existing = prev[owner]
+          if (sessionIDs.length === 0) {
+            if (!existing) return prev
+            const next = { ...prev }
+            delete next[owner]
+            return next
+          }
+          if (
+            existing &&
+            existing.length === sessionIDs.length &&
+            existing.every((id, index) => id === sessionIDs[index])
+          ) {
+            return prev
+          }
+          return { ...prev, [owner]: [...sessionIDs] }
+        })
       },
       open(sessionID: string) {
         if (!enabled()) return

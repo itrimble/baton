@@ -172,6 +172,13 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
     category: "Relay & Actions",
   },
   {
+    name: "code",
+    usage: "/code",
+    description: "Toggle inline code & diff previews inside panes",
+    aliases: ["preview"],
+    category: "Relay & Actions",
+  },
+  {
     name: "keep",
     usage: "/keep",
     description: "Accept current changes and finish review",

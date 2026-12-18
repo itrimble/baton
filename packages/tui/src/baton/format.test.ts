@@ -4,7 +4,9 @@ import { filterSlashCommands, resolveSlashCommand } from "./commands"
 import {
   computeComposerHeight,
   computeSplitGrow,
+  extractStreamingJsonString,
   formatAssistantDisplay,
+  formatToolCodePreview,
   formatToolSummary,
 } from "./format"
 import { parseLlamaCppMetrics, parseOllamaPs, parseOpenAiModels } from "./telemetry"
@@ -77,8 +79,111 @@ describe("baton output formatting and layout helpers", () => {
     }
     const streamSummary = formatToolSummary(streamingTool)
     expect(streamSummary.isFileEdit).toBe(false)
-    expect(streamSummary.target).toBe("")
+    expect(streamSummary.target).toBe("bun test")
     expect(streamSummary.durationLabel).toBeUndefined()
+  })
+
+  it("extracts partial streaming tool targets and live code previews across write, edit, execute, and bash", () => {
+    const partialJson = '{"path":"src/game/Snow.ts","content":"line 1\\nline 2\\nline 3\\nline 4'
+    expect(extractStreamingJsonString(partialJson, "path")).toBe("src/game/Snow.ts")
+    expect(extractStreamingJsonString(partialJson, "content")).toBe("line 1\nline 2\nline 3\nline 4")
+
+    const streamingWrite: SessionMessageAssistantTool = {
+      type: "tool",
+      id: "t-write-stream",
+      name: "write",
+      time: { created: 1000 },
+      state: { status: "streaming", input: partialJson },
+    }
+    expect(formatToolSummary(streamingWrite).target).toBe("src/game/Snow.ts")
+    expect(formatToolSummary(streamingWrite).isFileEdit).toBe(true)
+    const writePreview = formatToolCodePreview(streamingWrite, 2)
+    expect(writePreview?.header).toBe("Streaming file…")
+    expect(writePreview?.truncatedCount).toBe(2)
+    expect(writePreview?.lines).toEqual([
+      { kind: "add", text: "+ line 3" },
+      { kind: "add", text: "+ line 4" },
+    ])
+
+    const completedEdit: SessionMessageAssistantTool = {
+      type: "tool",
+      id: "t-edit-patch",
+      name: "edit",
+      time: { created: 1000, ran: 1010, completed: 1250 },
+      state: {
+        status: "completed",
+        input: { path: "src/game/World.ts" },
+        content: [{ type: "text", text: "updated" }],
+        metadata: {
+          files: [
+            {
+              file: "src/game/World.ts",
+              additions: 1,
+              deletions: 1,
+              patch: "@@ -10,3 +10,3 @@\n const fps = 60\n-const snow = false\n+const snow = true",
+            },
+          ],
+        },
+      },
+    }
+    const editPreview = formatToolCodePreview(completedEdit, 10)
+    expect(editPreview?.lines).toEqual([
+      { kind: "meta", text: "src/game/World.ts (+1/-1)" },
+      { kind: "meta", text: "@@ -10,3 +10,3 @@" },
+      { kind: "code", text: " const fps = 60" },
+      { kind: "remove", text: "-const snow = false" },
+      { kind: "add", text: "+const snow = true" },
+    ])
+
+    const streamingEdit: SessionMessageAssistantTool = {
+      type: "tool",
+      id: "t-edit-stream",
+      name: "edit",
+      time: { created: 1000 },
+      state: {
+        status: "streaming",
+        input: '{"path":"src/a.ts","oldString":"a()","newString":"b()\\nc()',
+      },
+    }
+    expect(formatToolCodePreview(streamingEdit, 6)?.lines).toEqual([
+      { kind: "remove", text: "- a()" },
+      { kind: "add", text: "+ b()" },
+      { kind: "add", text: "+ c()" },
+    ])
+
+    const completedExecute: SessionMessageAssistantTool = {
+      type: "tool",
+      id: "t-exec",
+      name: "execute",
+      time: { created: 1000, ran: 1010, completed: 1500 },
+      state: {
+        status: "completed",
+        input: { code: "await edit('src/game/Input.ts')" },
+        content: [{ type: "text", text: "done" }],
+        metadata: {
+          files: [{ file: "src/game/Input.ts", additions: 2, deletions: 1, patch: "+fixed()\n-old()" }],
+        },
+      },
+    }
+    const execSummary = formatToolSummary(completedExecute)
+    expect(execSummary.isFileEdit).toBe(true)
+    expect(execSummary.target).toBe("src/game/Input.ts")
+    expect(formatToolCodePreview(completedExecute, 6)?.lines[1]).toEqual({ kind: "add", text: "+fixed()" })
+
+    const bashDone: SessionMessageAssistantTool = {
+      type: "tool",
+      id: "t-bash-done",
+      name: "bash",
+      time: { created: 1000, ran: 1010, completed: 1400 },
+      state: {
+        status: "completed",
+        input: { command: "bun test src/game/Input.test.ts --reporter=verbose --timeout=5000" },
+        content: [{ type: "text", text: "running\n46 pass\n0 fail" }],
+      },
+    }
+    const bashPreview = formatToolCodePreview(bashDone, 6)
+    expect(bashPreview?.lines[0]?.kind).toBe("meta")
+    expect(bashPreview?.lines.at(-1)).toEqual({ kind: "code", text: "0 fail" })
   })
 
   it("computes bounded composer heights and split pane grow factors", () => {
