@@ -22,6 +22,7 @@ const HOTKEYS: readonly { key: string; label: string }[] = [
   { key: "Ctrl+I", label: "Import global skills, plugins & settings" },
   { key: "Ctrl+D", label: "Toggle shared state drawer" },
   { key: "Ctrl+R / Ctrl+T", label: "Run Orchestrator review / Run tests" },
+  { key: "Ctrl+Y", label: "Copy latest message or diff to clipboard" },
   { key: "Tab", label: "Cycle input mode (or complete /cmd)" },
   { key: "Alt+1 / Alt+2", label: "Collapse or expand Orchestrator / Coder pane" },
   { key: "Up / Down", label: "Browse persistent prompt history" },
