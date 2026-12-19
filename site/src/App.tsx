@@ -25,7 +25,7 @@ function Hero() {
         <h1 id="intro">Cloud AI <span>directs.</span><br/>Local AI <span>codes.</span></h1>
         <p>Let your cloud assistant plan and review. A model on your machine writes the patch. You decide what lands.</p>
         <div className="action"><CTA/><span>Free <b>·</b> MIT licensed</span></div>
-        <p className="requires">macOS or Linux <b>/</b> Python 3.11+ <b>/</b> Git</p>
+        <p className="requires">macOS, Linux &amp; Windows <b>/</b> Single-file TUI or Python CLI <b>/</b> Git</p>
       </div>
       <div className="spotlight">
         <div className="route">
@@ -101,9 +101,10 @@ function TuiShowcaseBand() {
           <p className="eyebrow">30-second showcase</p>
           <h2 id="showcase-heading">See the dual-pane<br/>TUI in action.</h2>
           <p>
-            Follow the 4-stage relay from Cloud Orchestrator to Local GPU Coder, explore <code>/subs</code>,
-            live <code>/</code> command explainers, and Strix cluster telemetry — scored to an upbeat swing jazz bed
-            and crisp tactile audio cues.
+            Follow the 4-stage relay from Cloud Orchestrator to Local GPU Coder with rendered Markdown,
+            collapsible panes (<code>/collapse</code>, <code>Alt+1/2</code>), Tailscale &amp; remote machine switching
+            (<code>/machines</code>), enriched GPU/KV telemetry (<code>/stats</code>), <code>/copy</code>, and
+            stash-backed <code>/revert</code> — scored to an upbeat swing jazz bed and crisp tactile audio cues.
           </p>
         </header>
         <div>

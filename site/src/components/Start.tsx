@@ -53,7 +53,12 @@ export default function Start() {
           {install.map(({label}, i) => <button key={label} aria-pressed={method === i}
             onClick={() => setMethod(i)}>{label}</button>)}
         </div>
-        {method === 0 && <a className="download" href="./baton.pyz" download><Download size={18} aria-hidden/> Download baton.pyz</a>}
+        {method === 0 && (
+          <p>
+            <a className="download" href="./baton.pyz" download><Download size={18} aria-hidden/> Download baton.pyz</a>{' '}
+            <a className="text-link" href={repo + '/releases/latest'}>Download standalone binaries (macOS / Linux / Windows) <ArrowUpRight size={16}/></a>
+          </p>
+        )}
         <p>{pkg.note}</p>
         <Commands value={pkg.code} label="demo commands"/>
         <h3>Connect your pair</h3>

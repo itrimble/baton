@@ -51,7 +51,10 @@ describe("baton security, Windows portability, and reversible git revert", () =>
   it("stashes tracked and untracked edits during revert so they remain recoverable", async () => {
     const repo = makeTempDir("baton-git-sec-")
     expect((await runGit(repo, ["init", "-q"])).code).toBe(0)
-    fs.appendFileSync(path.join(repo, ".git", "config"), "\n[user]\n\tname = Baton\n\temail = baton@local\n")
+    fs.appendFileSync(
+      path.join(repo, ".git", "config"),
+      "\n[core]\n\tautocrlf = false\n[user]\n\tname = Baton\n\temail = baton@local\n",
+    )
     fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 1\n")
     expect((await runGit(repo, ["add", "app.ts"])).code).toBe(0)
     expect((await runGit(repo, ["commit", "-m", "init"])).code).toBe(0)
@@ -67,14 +70,14 @@ describe("baton security, Windows portability, and reversible git revert", () =>
     expect(reverted.stashed).toBe(true)
     expect(reverted.message).toContain("git stash pop")
 
-    expect(fs.readFileSync(path.join(repo, "app.ts"), "utf8")).toBe("export const v = 1\n")
+    expect(fs.readFileSync(path.join(repo, "app.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const v = 1\n")
     expect(fs.existsSync(path.join(repo, "scratch.ts"))).toBe(false)
 
     const stashList = await runGit(repo, ["stash", "list"])
     expect(stashList.stdout).toContain("baton-revert-")
 
     expect((await runGit(repo, ["stash", "pop"])).code).toBe(0)
-    expect(fs.readFileSync(path.join(repo, "app.ts"), "utf8")).toBe("export const v = 2\n")
+    expect(fs.readFileSync(path.join(repo, "app.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const v = 2\n")
     expect(fs.existsSync(path.join(repo, "scratch.ts"))).toBe(true)
   })
 
