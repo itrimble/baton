@@ -8,6 +8,26 @@ import type { BatonPhase } from "../baton/types"
 import { NF, buildPipelineFrame, providerIcon } from "../baton/icons"
 import { formatBytesGiB, selectActiveHost } from "../baton/telemetry"
 
+export type PipelineCompactLayout = {
+  isCompact: boolean
+  connectorWidth: number
+  showHostBadge: boolean
+  shortHostOnly: boolean
+  showTitle: boolean
+}
+
+export function computePipelineCompactLayout(width: number): PipelineCompactLayout {
+  const isCompact = width < 96
+  const connectorWidth = width >= 132 ? 9 : width >= 100 ? 6 : width >= 84 ? 3 : 1
+  return {
+    isCompact,
+    connectorWidth,
+    showHostBadge: width >= 76,
+    shortHostOnly: width < 92,
+    showTitle: width >= 68,
+  }
+}
+
 export function BatonPipeline(props: {
   phase?: BatonPhase
   showSubtitle?: boolean
@@ -34,13 +54,9 @@ export function BatonPipeline(props: {
   const activeTick = () => props.tick ?? internalTick()
   const phase = (): BatonPhase => props.phase ?? baton?.state.phase ?? "idle"
   const availableWidth = () => props.maxWidth ?? dimensions().width
-  const isCompact = () => Boolean(props.compact) || availableWidth() < 96
-  const connectorWidth = () => {
-    const w = availableWidth()
-    if (w >= 132) return 9
-    if (w >= 100) return 6
-    return 4
-  }
+  const layout = createMemo(() => computePipelineCompactLayout(availableWidth()))
+  const isCompact = () => Boolean(props.compact) || layout().isCompact
+  const connectorWidth = () => layout().connectorWidth
 
   const frame = createMemo(() => buildPipelineFrame(activeTick(), phase(), connectorWidth()))
 
@@ -83,12 +99,16 @@ export function BatonPipeline(props: {
   }
 
   const hostBadge = createMemo(() => {
-    if (props.hostSummary) return props.hostSummary
+    const shortOnly = isCompact() && layout().shortHostOnly
+    if (props.hostSummary) {
+      return shortOnly ? (props.hostSummary.split(" · ")[0] ?? props.hostSummary) : props.hostSummary
+    }
     if (!baton) return "local"
     const selected = baton.activeMachine()
     const active = selectActiveHost(baton.stats.labRouter, baton.state.coderModel?.modelID, selected?.name)
     const host = active.host
     if (!host) return selected?.name ?? baton.stats.hostname
+    if (shortOnly) return host.name
     const parts = [host.name]
     if (host.tps && host.tps > 0) parts.push(`${host.tps.toFixed(1)} t/s`)
     if (host.gttUsedBytes && host.gttTotalBytes) {
@@ -110,12 +130,16 @@ export function BatonPipeline(props: {
           flexDirection="row"
           justifyContent="space-between"
           alignItems="center"
+          gap={1}
+          overflow="hidden"
           flexShrink={0}
         >
-          <box flexDirection="row" gap={1} alignItems="center" flexShrink={1}>
-            <text fg={orchestratorAccent()} attributes={TextAttributes.BOLD} wrapMode="none">
-              {`${NF.baton} BATON`}
-            </text>
+          <box flexDirection="row" gap={1} alignItems="center" minWidth={0} overflow="hidden" flexShrink={1}>
+            <Show when={layout().showTitle}>
+              <text fg={orchestratorAccent()} attributes={TextAttributes.BOLD} wrapMode="none">
+                {`${NF.baton} BATON`}
+              </text>
+            </Show>
             <text fg={stageColor("plan")} wrapMode="none">
               [1 PLAN]
             </text>
@@ -138,9 +162,11 @@ export function BatonPipeline(props: {
               [4 REV]
             </text>
           </box>
-          <text fg={theme.text.muted} wrapMode="none" flexShrink={0}>
-            {hostBadge()}
-          </text>
+          <Show when={layout().showHostBadge}>
+            <text fg={theme.text.muted} wrapMode="none" flexShrink={0}>
+              {hostBadge()}
+            </text>
+          </Show>
         </box>
       }
     >

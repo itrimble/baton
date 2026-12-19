@@ -183,12 +183,25 @@ export function DialogBatonMachines(props: { baton: BatonContext; role?: Handoff
                     toast.show({ variant: "warning", message: "Endpoint cannot be empty" })
                     return
                   }
-                  dialog.clear()
-                  void props.baton.addCustomMachine({ baseURL: trimmed }).then((res) => {
-                    if (res.ok && res.machine) {
-                      void props.baton.switchMachine(res.machine, { role: role() })
-                    }
-                  })
+                  dialog.replace(() => (
+                    <DialogPrompt
+                      size="large"
+                      title="API Key (Optional)"
+                      subtitle="Press Enter to skip for local / Tailscale servers, or paste a Bearer key (stored in opencode.json only)"
+                      placeholder="sk-... (optional)"
+                      onCancel={() => dialog.replace(() => <DialogBatonMachines baton={props.baton} role={role()} />)}
+                      onConfirm={(keyValue) => {
+                        dialog.clear()
+                        void props.baton
+                          .addCustomMachine({ baseURL: trimmed, apiKey: keyValue.trim() || undefined })
+                          .then((res) => {
+                            if (res.ok && res.machine) {
+                              void props.baton.switchMachine(res.machine, { role: role() })
+                            }
+                          })
+                      }}
+                    />
+                  ))
                 }}
               />
             ))

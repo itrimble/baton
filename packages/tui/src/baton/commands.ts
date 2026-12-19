@@ -193,9 +193,16 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
     category: "Relay & Actions",
   },
   {
+    name: "copy",
+    usage: "/copy [orch|coder|diff]",
+    description: "Copy latest pane message or unified diff (Ctrl+Y)",
+    aliases: ["cp", "yank"],
+    category: "Relay & Actions",
+  },
+  {
     name: "revert",
     usage: "/revert",
-    description: "Revert tracked working-tree edits (git checkout)",
+    description: "Stash & revert working-tree changes (undoable with git stash pop)",
     category: "Relay & Actions",
   },
   {

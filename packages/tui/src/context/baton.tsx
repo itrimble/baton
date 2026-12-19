@@ -19,6 +19,7 @@ import { captureWorkingDiff, revertTrackedWorkingDiff, runTestCommand } from "..
 import { BatonHandoffController, type HandoffDriver, type HandoffRole } from "../baton/handoff"
 import {
   discoverTailscalePeers,
+  isInsecureRemoteHttpUrl,
   matchMachineQuery,
   mergeMachines,
   normalizeOpenAiBaseUrl,
@@ -47,6 +48,7 @@ import {
   type BatonCliMessage,
   type BatonPhase,
   type BatonSharedState,
+  type BatonTask,
   type ModelSelection,
 } from "../baton/types"
 
@@ -66,6 +68,17 @@ type ActiveStepTiming = {
   lastSampleAt: number
 }
 
+type PersistedBatonRun = {
+  directory: string
+  goal: string
+  tasks: BatonTask[]
+  round: number
+  phase: BatonPhase
+  orchestratorSessionID?: string | null
+  coderSessionID?: string | null
+  updatedAt: number
+}
+
 type PersistedBatonConfig = {
   orchestratorModel?: ModelSelection | null
   coderModel?: ModelSelection | null
@@ -73,6 +86,7 @@ type PersistedBatonConfig = {
   maxRounds?: number
   activeMachineId?: string | null
   customMachines?: SavedRemoteMachine[]
+  lastRun?: PersistedBatonRun | null
 }
 
 const LOCAL_PROVIDER_HINTS = [
@@ -167,9 +181,32 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
     const envCoder = parseEnvModel(process.env.BATON_CODER)
     const envTestCmd = process.env.BATON_TEST_CMD?.trim()
 
+    const workingDirectory = createMemo(() => location.current?.directory ?? data.location.default().directory)
+    const initialDir = location.current?.directory ?? data.location.default().directory
+    const savedRun =
+      persisted.lastRun &&
+      persisted.lastRun.directory === initialDir &&
+      (persisted.lastRun.goal || persisted.lastRun.orchestratorSessionID || persisted.lastRun.coderSessionID)
+        ? persisted.lastRun
+        : undefined
+    const restoredPhase: BatonPhase | undefined = savedRun
+      ? savedRun.phase === "planning" ||
+        savedRun.phase === "coding" ||
+        savedRun.phase === "testing" ||
+        savedRun.phase === "reviewing"
+        ? "awaiting_user"
+        : savedRun.phase
+      : undefined
+
     const initial = createInitialBatonState()
     const [state, setState] = createStore<BatonSharedState>({
       ...initial,
+      goal: savedRun?.goal ?? initial.goal,
+      phase: restoredPhase ?? initial.phase,
+      round: savedRun?.round ?? initial.round,
+      tasks: savedRun?.tasks?.map((t) => ({ ...t })) ?? initial.tasks,
+      orchestratorSessionID: savedRun?.orchestratorSessionID ?? initial.orchestratorSessionID,
+      coderSessionID: savedRun?.coderSessionID ?? initial.coderSessionID,
       orchestratorModel: envOrchestrator ?? persisted.orchestratorModel ?? null,
       coderModel: envCoder ?? persisted.coderModel ?? null,
       maxRounds: persisted.maxRounds && persisted.maxRounds >= 1 ? persisted.maxRounds : 3,
@@ -179,8 +216,37 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       },
     })
 
-    const workingDirectory = createMemo(() => location.current?.directory ?? data.location.default().directory)
+    if (state.orchestratorSessionID && !state.orchestratorSessionID.startsWith("cli:")) {
+      void data.session.sync(state.orchestratorSessionID).catch(() => {})
+    }
+    if (state.coderSessionID && !state.coderSessionID.startsWith("cli:")) {
+      void data.session.sync(state.coderSessionID).catch(() => {})
+    }
+
     const availableModels = createMemo(() => data.location.model.list(location.ref) ?? [])
+
+    createEffect(() => {
+      const goal = state.goal
+      const phase = state.phase
+      const round = state.round
+      const tasks = state.tasks.map((t) => ({ ...t }))
+      const orchestratorSessionID = state.orchestratorSessionID
+      const coderSessionID = state.coderSessionID
+      const directory = workingDirectory()
+      if (!goal && tasks.length === 0 && !orchestratorSessionID && !coderSessionID) return
+      void updatePersisted((draft) => {
+        draft.lastRun = {
+          directory,
+          goal,
+          tasks,
+          round,
+          phase,
+          orchestratorSessionID,
+          coderSessionID,
+          updatedAt: Date.now(),
+        }
+      }).catch(() => {})
+    })
 
     function activeBatonSessionIDs(extra?: string): string[] {
       const ids = [state.orchestratorSessionID, state.coderSessionID, extra]
@@ -901,7 +967,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       setCoderModel(model)
     }
 
-    async function addCustomMachine(input: { name?: string; baseURL: string }): Promise<{
+    async function addCustomMachine(input: { name?: string; baseURL: string; apiKey?: string }): Promise<{
       ok: boolean
       machine?: BatonMachine
       message: string
@@ -912,6 +978,12 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
         toast.show({ variant: "warning", message: msg })
         return { ok: false, message: msg }
       }
+      if (isInsecureRemoteHttpUrl(normalized)) {
+        toast.show({
+          variant: "warning",
+          message: "Using unencrypted http:// to a public host. Prefer https:// or Tailscale.",
+        })
+      }
       const parsedUrl = new URL(normalized)
       const name = input.name?.trim() || parsedUrl.hostname
       const id = slugifyMachineId(`custom-${name}-${parsedUrl.port || "80"}`)
@@ -920,12 +992,19 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       const exactEndpoint = probed.find((ep) => ep.url === normalized) ?? probed[0]
       const models = exactEndpoint?.models ?? []
 
-      upsertOpenCodeRemoteProvider({
-        providerID,
-        name: `${name} (${parsedUrl.hostname})`,
-        baseURL: normalized,
-        models,
-      })
+      try {
+        upsertOpenCodeRemoteProvider({
+          providerID,
+          name: `${name} (${parsedUrl.hostname})`,
+          baseURL: normalized,
+          models,
+          apiKey: input.apiKey,
+        })
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        toast.error(error)
+        return { ok: false, message: msg }
+      }
       setConfiguredProviders(readConfiguredLocalProviders())
       void syncProviderCatalog()
 
@@ -1096,6 +1175,9 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
           command: state.testStatus.command,
         },
       })
+      void updatePersisted((draft) => {
+        draft.lastRun = null
+      }).catch(() => {})
       void controller.refreshDiff().catch(() => {})
     }
 
