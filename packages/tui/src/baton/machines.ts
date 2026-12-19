@@ -121,6 +121,48 @@ function isLoopbackHost(host: string | undefined): boolean {
   return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "0.0.0.0"
 }
 
+export function isPrivateOrTailscaleHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "")
+  if (!host) return false
+  if (
+    host === "localhost" ||
+    host === "::1" ||
+    host === "0.0.0.0" ||
+    host.startsWith("127.") ||
+    host.endsWith(".localhost")
+  ) {
+    return true
+  }
+  if (host.includes(":")) {
+    return host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (ipv4) {
+    const a = Number(ipv4[1])
+    const b = Number(ipv4[2])
+    const c = Number(ipv4[3])
+    const d = Number(ipv4[4])
+    if (a > 255 || b > 255 || c > 255 || d > 255) return false
+    if (a === 10 || a === 127) return true
+    if (a === 192 && b === 168) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 169 && b === 254) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    return false
+  }
+  if (!host.includes(".")) return true
+  if (host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".ts.net") || host.endsWith(".internal")) {
+    return true
+  }
+  return false
+}
+
+export function isInsecureRemoteHttpUrl(baseURL: string): boolean {
+  if (!URL.canParse(baseURL)) return false
+  const parsed = new URL(baseURL)
+  return parsed.protocol === "http:" && !isPrivateOrTailscaleHost(parsed.hostname)
+}
+
 export function slugifyMachineId(raw: string): string {
   const cleaned = raw
     .trim()
@@ -359,13 +401,18 @@ export function upsertOpenCodeRemoteProvider(input: {
   name: string
   baseURL: string
   models: string[]
+  apiKey?: string
   homeDir?: string
 }): { configPath: string; providerID: string } {
   const configPath = resolveOpenCodeConfigPath(input.homeDir)
   fs.mkdirSync(path.dirname(configPath), { recursive: true })
 
-  const existingRaw = fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf8") : "{}"
+  const exists = fs.existsSync(configPath)
+  const existingRaw = exists ? fs.readFileSync(configPath, "utf8") : "{}"
   const parsed = parseJsonSafe(existingRaw)
+  if (exists && existingRaw.trim().length > 0 && !asRecord(parsed)) {
+    throw new Error(`Refusing to overwrite malformed OpenCode config at ${configPath}. Fix the JSON syntax first.`)
+  }
   const root: Record<string, unknown> = asRecord(parsed) ? { ...(parsed as Record<string, unknown>) } : {}
 
   const existingProviders = asRecord(root.providers) ? { ...(root.providers as Record<string, unknown>) } : {}
@@ -380,22 +427,35 @@ export function upsertOpenCodeRemoteProvider(input: {
     }
   }
 
+  const nextSettings: Record<string, unknown> = {
+    ...(asRecord(prevProvider.settings) ?? {}),
+    baseURL: input.baseURL,
+    headerTimeout: 600000,
+    chunkTimeout: 900000,
+  }
+  const trimmedKey = input.apiKey?.trim()
+  if (trimmedKey) {
+    nextSettings.apiKey = trimmedKey
+  }
+
   existingProviders[input.providerID] = {
     ...prevProvider,
     name: input.name,
     package: "@opencode/ai/providers/openai-compatible",
-    settings: {
-      ...(asRecord(prevProvider.settings) ?? {}),
-      baseURL: input.baseURL,
-      headerTimeout: 600000,
-      chunkTimeout: 900000,
-    },
+    settings: nextSettings,
     discovery: { format: "openai" },
     models: nextModels,
   }
 
   root.providers = existingProviders
-  fs.writeFileSync(configPath, `${JSON.stringify(root, null, 2)}\n`, "utf8")
+  const tmpPath = `${configPath}.tmp.${process.pid}.${Date.now()}`
+  try {
+    fs.writeFileSync(tmpPath, `${JSON.stringify(root, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
+    fs.renameSync(tmpPath, configPath)
+  } catch (error) {
+    fs.rmSync(tmpPath, { force: true })
+    throw error
+  }
   return { configPath, providerID: input.providerID }
 }
 

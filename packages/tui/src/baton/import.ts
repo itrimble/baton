@@ -97,6 +97,27 @@ export function discoverGlobalSkillSources(homeDir?: string): SkillSourceInfo[] 
   })
 }
 
+function validateEntryPath(
+  targetDir: string,
+  name: string,
+): { ok: true; dest: string } | { ok: false; error: string } {
+  if (!name || name === "." || name === ".." || name.includes("\0") || name.includes("/") || name.includes("\\")) {
+    return { ok: false, error: `Unsafe entry name: ${name}` }
+  }
+  const resolvedDir = path.resolve(targetDir)
+  const resolvedDest = path.resolve(resolvedDir, name)
+  if (!resolvedDest.startsWith(resolvedDir + path.sep)) {
+    return { ok: false, error: `Path escapes target directory: ${name}` }
+  }
+  return { ok: true, dest: resolvedDest }
+}
+
+export function assertSafeEntryPath(targetDir: string, name: string): string {
+  const checked = validateEntryPath(targetDir, name)
+  if (!checked.ok) throw new Error(checked.error)
+  return checked.dest
+}
+
 export function importSkillsFromSource(
   sourceDir: string,
   targetDir: string,
@@ -113,17 +134,24 @@ export function importSkillsFromSource(
 
   fs.mkdirSync(targetDir, { recursive: true })
   const available = listSkillNames(sourceDir)
-  const requested = skillNames && skillNames.length > 0
-    ? available.filter((name) => skillNames.includes(name))
-    : available
+  const requested = skillNames && skillNames.length > 0 ? skillNames : available
 
   const imported: string[] = []
   const skipped: string[] = []
   const errors: string[] = []
 
   for (const name of requested) {
+    const checked = validateEntryPath(targetDir, name)
+    if (!checked.ok) {
+      errors.push(checked.error)
+      continue
+    }
+    if (!available.includes(name)) {
+      errors.push(`Skill not found or missing SKILL.md: ${name}`)
+      continue
+    }
     const src = path.join(sourceDir, name)
-    const dst = path.join(targetDir, name)
+    const dst = checked.dest
     if (fs.existsSync(dst)) {
       skipped.push(name)
       continue
@@ -177,7 +205,7 @@ export function discoverGlobalPlugins(workingDirectory: string, homeDir?: string
 
 export function importPlugin(candidate: PluginCandidate, targetDir: string) {
   fs.mkdirSync(targetDir, { recursive: true })
-  const dest = path.join(targetDir, candidate.name)
+  const dest = assertSafeEntryPath(targetDir, candidate.name)
   if (fs.existsSync(dest)) return { status: "skipped" as const, dest }
   const realSrc = fs.realpathSync(candidate.sourcePath)
   if (process.platform === "win32" && !candidate.isDirectory) {
