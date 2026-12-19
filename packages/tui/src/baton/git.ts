@@ -8,6 +8,17 @@ export type DiffCaptureResult = {
 const MAX_TEST_LINES = 200
 const DEFAULT_TEST_TIMEOUT_MS = 120_000
 
+export function nullDiffPath(platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? "NUL" : "/dev/null"
+}
+
+export function buildShellCommand(command: string, platform: NodeJS.Platform = process.platform): string[] {
+  if (platform === "win32") {
+    return [process.env.ComSpec || "cmd.exe", "/d", "/s", "/c", command]
+  }
+  return ["sh", "-lc", command]
+}
+
 async function runCmd(cwd: string, argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn(argv, {
     cwd,
@@ -54,9 +65,10 @@ export async function captureWorkingDiff(cwd: string): Promise<DiffCaptureResult
 
   let diff = tracked.stdout
   if (untrackedLines.length > 0) {
+    const nullPath = nullDiffPath()
     const sections = await Promise.all(
       untrackedLines.slice(0, 12).map(async (relPath) => {
-        const result = await runCmd(cwd, ["git", "diff", "--no-index", "--no-color", "/dev/null", relPath])
+        const result = await runCmd(cwd, ["git", "diff", "--no-index", "--no-color", nullPath, relPath])
         return result.stdout
       }),
     )
@@ -81,7 +93,7 @@ export async function runTestCommand(
     return { status: "idle", command: "", output: "", updatedAt: Date.now() }
   }
 
-  const proc = Bun.spawn(["sh", "-lc", trimmed], {
+  const proc = Bun.spawn(buildShellCommand(trimmed), {
     cwd,
     stdout: "pipe",
     stderr: "pipe",
@@ -134,20 +146,51 @@ export async function runTestCommand(
   }
 }
 
-export async function revertTrackedWorkingDiff(cwd: string): Promise<{ reverted: boolean; message: string }> {
+export async function revertTrackedWorkingDiff(
+  cwd: string,
+): Promise<{ reverted: boolean; stashed?: boolean; message: string }> {
   const inside = await runCmd(cwd, ["git", "rev-parse", "--is-inside-work-tree"])
   if (inside.code !== 0 || inside.stdout.trim() !== "true") {
     return { reverted: false, message: "Not inside a git working tree" }
   }
-  const checkout = await runCmd(cwd, ["git", "checkout", "--", "."])
-  if (checkout.code !== 0) {
+  const status = await runCmd(cwd, ["git", "status", "--porcelain"])
+  if (!status.stdout.trim()) {
+    return { reverted: false, message: "Working tree is already clean" }
+  }
+  const hasHead = await runCmd(cwd, ["git", "rev-parse", "--verify", "HEAD"])
+  if (hasHead.code !== 0) {
+    return { reverted: false, message: "Cannot stash revert before first commit (no HEAD)" }
+  }
+  const stashMsg = `baton-revert-${new Date().toISOString()}`
+  const stash = await runCmd(cwd, ["git", "stash", "push", "-u", "-m", stashMsg])
+  if (stash.code === 0) {
     return {
-      reverted: false,
-      message: checkout.stderr.trim() || "git checkout failed",
+      reverted: true,
+      stashed: true,
+      message: "Reverted changes (saved backup in git stash — run 'git stash pop' to undo)",
+    }
+  }
+  const fallback = await runCmd(cwd, [
+    "git",
+    "-c",
+    "user.name=Baton",
+    "-c",
+    "user.email=baton@local",
+    "stash",
+    "push",
+    "-u",
+    "-m",
+    stashMsg,
+  ])
+  if (fallback.code === 0) {
+    return {
+      reverted: true,
+      stashed: true,
+      message: "Reverted changes (saved backup in git stash — run 'git stash pop' to undo)",
     }
   }
   return {
-    reverted: true,
-    message: "Reverted tracked working-tree edits",
+    reverted: false,
+    message: fallback.stderr.trim() || stash.stderr.trim() || "git stash failed",
   }
 }

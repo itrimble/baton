@@ -380,6 +380,55 @@ async function consumeLines(
   if (buffer.trim()) onLine(buffer)
 }
 
+export function buildCliHarnessCommand(input: {
+  harness: Exclude<CliHarnessId, "mcode">
+  binaryPath: string
+  role: "orchestrator" | "coder"
+  cwd: string
+  outFile?: string
+}): { cmd: string[]; stdinMode: "pipe" } {
+  const rolePrompt = buildRoleSystemPrompt(input.role)
+  if (input.harness === "claude") {
+    return {
+      cmd: [
+        input.binaryPath,
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-mode",
+        input.role === "orchestrator" ? "plan" : "acceptEdits",
+        "--append-system-prompt",
+        rolePrompt,
+      ],
+      stdinMode: "pipe",
+    }
+  }
+  if (input.harness === "codex") {
+    return {
+      cmd: [
+        input.binaryPath,
+        "exec",
+        "--json",
+        "-C",
+        input.cwd,
+        "--skip-git-repo-check",
+        "-s",
+        input.role === "orchestrator" ? "read-only" : "workspace-write",
+        "-o",
+        input.outFile ?? "",
+        "-",
+      ],
+      stdinMode: "pipe",
+    }
+  }
+  // Pass prompt via stdin instead of argv to avoid ps exposure and OS ARG_MAX limits.
+  return {
+    cmd: [input.binaryPath, "--output-format", "stream-json"],
+    stdinMode: "pipe",
+  }
+}
+
 export async function runCliHarnessExec(input: {
   harness: CliHarnessId
   role: "orchestrator" | "coder"
@@ -409,46 +458,25 @@ export async function runCliHarnessExec(input: {
   }
 
   const rolePrompt = buildRoleSystemPrompt(input.role)
-  const outFile =
-    input.harness === "codex"
-      ? path.join(os.tmpdir(), `baton-codex-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.txt`)
-      : undefined
+  const tmpDir = input.harness === "codex" ? fs.mkdtempSync(path.join(os.tmpdir(), "baton-codex-")) : undefined
+  if (tmpDir && process.platform !== "win32") {
+    fs.chmodSync(tmpDir, 0o700)
+  }
+  const outFile = tmpDir ? path.join(tmpDir, "last-message.txt") : undefined
 
-  const cmd =
-    input.harness === "claude"
-      ? [
-          info.binaryPath,
-          "-p",
-          "--output-format",
-          "stream-json",
-          "--verbose",
-          "--permission-mode",
-          input.role === "orchestrator" ? "plan" : "acceptEdits",
-          "--append-system-prompt",
-          rolePrompt,
-        ]
-      : input.harness === "codex"
-        ? [
-            info.binaryPath,
-            "exec",
-            "--json",
-            "-C",
-            input.cwd,
-            "--skip-git-repo-check",
-            "-s",
-            input.role === "orchestrator" ? "read-only" : "workspace-write",
-            "-o",
-            outFile!,
-            "-",
-          ]
-        : [info.binaryPath, "-p", input.prompt, "--output-format", "stream-json"]
+  const { cmd, stdinMode } = buildCliHarnessCommand({
+    harness: input.harness,
+    binaryPath: info.binaryPath,
+    role: input.role,
+    cwd: input.cwd,
+    outFile,
+  })
 
-  const promptStdin =
-    input.harness === "codex" ? `${rolePrompt}\n\n${input.prompt}` : input.prompt
+  const promptStdin = input.harness === "claude" ? input.prompt : `${rolePrompt}\n\n${input.prompt}`
 
   const proc = Bun.spawn(cmd, {
     cwd: input.cwd,
-    stdin: input.harness === "gemini" ? "ignore" : "pipe",
+    stdin: stdinMode,
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -514,7 +542,7 @@ export async function runCliHarnessExec(input: {
   }
 
   try {
-    if (input.harness !== "gemini" && proc.stdin && typeof proc.stdin !== "number") {
+    if (proc.stdin && typeof proc.stdin !== "number") {
       proc.stdin.write(promptStdin)
       await proc.stdin.end()
     }
@@ -550,8 +578,8 @@ export async function runCliHarnessExec(input: {
     }
   } finally {
     input.signal?.removeEventListener("abort", onAbort)
-    if (outFile && fs.existsSync(outFile)) {
-      fs.rmSync(outFile, { force: true })
+    if (tmpDir && fs.existsSync(tmpDir)) {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   }
 }
