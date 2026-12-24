@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test"
 import {
   computeMedian,
   formatDurationCompact,
+  measureStreamTps,
   parseLabRouterHealth,
   parseLabRouterModels,
   renderMeterBar,
@@ -23,6 +24,13 @@ describe("baton telemetry meters and lab-router parsers", () => {
       if (prev === undefined) delete process.env.BATON_ASCII
       else process.env.BATON_ASCII = prev
     }
+  })
+
+  it("reports no speed for a reply that arrives all at once", () => {
+    expect(measureStreamTps({ chars: 18_000, firstChars: 18_000, streamMs: 5 })).toBeUndefined()
+    expect(measureStreamTps({ chars: 18_000, firstChars: 18_000, streamMs: 9_000 })).toBeUndefined()
+    expect(measureStreamTps({ chars: 18_000, firstChars: 9_000, streamMs: 5 })).toBeUndefined()
+    expect(measureStreamTps({ chars: 4_100, firstChars: 100, streamMs: 10_000 })).toBe(100)
   })
 
   it("computes medians and compact durations", () => {

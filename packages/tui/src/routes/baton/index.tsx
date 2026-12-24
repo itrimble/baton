@@ -1099,7 +1099,9 @@ export function BatonWorkspace() {
     const isOrchPhase = baton.state.phase === "planning" || baton.state.phase === "reviewing"
     const roleTiming = isOrchPhase ? baton.stats.orchestrator : baton.stats.coder
     const fallbackHost = cluster.host
-    const evalVal = roleTiming.evalTps ?? fallbackHost?.tps
+    // The host's speed belongs to its local model, so never show it for a CLI subscription.
+    const roleModel = isOrchPhase ? baton.state.orchestratorModel : baton.state.coderModel
+    const evalVal = roleTiming.evalTps ?? (isCliHarnessModel(roleModel) ? undefined : fallbackHost?.tps)
     const prefillVal = roleTiming.prefillTps
     const ttftVal = roleTiming.ttftMs
     const quantVal = roleTiming.quant ?? cluster.model?.quant ?? "--"

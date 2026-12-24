@@ -15,6 +15,7 @@ import {
   type ToolPreviewLineKind,
 } from "../../baton/format"
 import { NF, RELAY_DOTS } from "../../baton/icons"
+import { hidePromptDiff } from "../../baton/review-diff"
 import { formatWallTime } from "../../baton/timing"
 
 export function formatModel(model: ModelSelection | null, maxLen = 36): string {
@@ -268,7 +269,7 @@ export function MessageFeed(props: {
                 <text fg={theme.text.muted} attributes={TextAttributes.BOLD}>
                   PROMPT
                 </text>
-                <BatonMarkdown content={msg.type === "user" ? msg.text : ""} />
+                <BatonMarkdown content={msg.type === "user" ? hidePromptDiff(msg.text) : ""} />
               </box>
             </Match>
             <Match when={msg.type === "assistant"}>
@@ -436,7 +437,7 @@ export function CliMessageFeed(props: {
                 <text fg={theme.text.muted} attributes={TextAttributes.BOLD}>
                   PROMPT
                 </text>
-                <BatonMarkdown content={msg.text} />
+                <BatonMarkdown content={hidePromptDiff(msg.text)} />
               </box>
             </Match>
             <Match when={msg.role === "assistant"}>
