@@ -15,6 +15,7 @@ import {
   type ToolPreviewLineKind,
 } from "../../baton/format"
 import { NF, RELAY_DOTS } from "../../baton/icons"
+import { formatWallTime } from "../../baton/timing"
 
 export function formatModel(model: ModelSelection | null, maxLen = 36): string {
   if (!model) return "unassigned"
@@ -399,6 +400,8 @@ export function MessageFeed(props: {
 
 export function CliMessageFeed(props: {
   messages: readonly BatonCliMessage[]
+  harnessName: string
+  nowMs: () => number
   emptyTitle: string
   emptyHint: string
   accentColor: () => ReturnType<typeof useTheme>["text"]["base"]
@@ -446,7 +449,7 @@ export function CliMessageFeed(props: {
                   />
                 </Show>
                 <Show when={msg.streaming && msg.text.trim().length === 0}>
-                  <text fg={theme.text.muted}>Running mcode exec…</text>
+                  <text fg={theme.text.muted}>{`Running ${props.harnessName}… ${formatWallTime(props.nowMs() - msg.timestamp)}`}</text>
                 </Show>
                 <Show when={msg.error}>
                   <text fg={theme.text.feedback.error.base}>{`Error: ${msg.error}`}</text>

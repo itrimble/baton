@@ -1,3 +1,5 @@
+import { createRunTiming, type BatonRunTiming } from "./timing"
+
 export type ModelSelection = {
   providerID: string
   modelID: string
@@ -67,6 +69,7 @@ export type BatonSharedState = {
   phase: BatonPhase
   round: number
   maxRounds: number
+  timing: BatonRunTiming
   orchestratorModel: ModelSelection | null
   coderModel: ModelSelection | null
   orchestratorSessionID: string | null
@@ -89,6 +92,7 @@ export function createInitialBatonState(): BatonSharedState {
     phase: "idle",
     round: 0,
     maxRounds: 3,
+    timing: createRunTiming(),
     orchestratorModel: null,
     coderModel: null,
     orchestratorSessionID: null,
