@@ -28,6 +28,8 @@ export type BatonVerdict = {
   decision: BatonVerdictDecision
   summary: string
   feedback: string
+  /** A prompt the user could send next. */
+  next?: string
   taskUpdates?: Array<{ id: string; status: BatonTaskStatus }>
 }
 
@@ -83,6 +85,8 @@ export type BatonSharedState = {
   diffStats: BatonDiffStats
   testStatus: BatonTestStatus
   feedbackHistory: BatonFeedbackEntry[]
+  /** The orchestrator's idea for the next prompt, shown in the empty composer after a run. */
+  suggestion: string | undefined
   error?: string
 }
 
@@ -106,5 +110,6 @@ export function createInitialBatonState(): BatonSharedState {
     diffStats: { files: 0, additions: 0, deletions: 0 },
     testStatus: { status: "idle", command: "", output: "" },
     feedbackHistory: [],
+    suggestion: undefined,
   }
 }

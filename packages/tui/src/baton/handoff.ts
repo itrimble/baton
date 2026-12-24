@@ -179,6 +179,7 @@ export class BatonHandoffController {
 
       this.sink.update({
         tasks: nextTasks,
+        suggestion: verdict.next,
         feedbackHistory: [
           ...latest.feedbackHistory,
           {
@@ -229,6 +230,7 @@ export class BatonHandoffController {
         round: 0,
         tasks: [],
         feedbackHistory: [],
+        suggestion: undefined,
         error: undefined,
       })
 
@@ -322,6 +324,7 @@ export class BatonHandoffController {
 
         this.sink.update({
           tasks: updatedTasks,
+          suggestion: verdict.next,
           feedbackHistory: [
             ...stateBeforeReview.feedbackHistory,
             {

@@ -112,7 +112,7 @@ export function BatonHeader(props: {
         </box>
         <box onMouseUp={() => props.baton.openMachinePicker("coder")} flexShrink={0}>
           <text fg={theme.text.action.primary.base} wrapMode="none">
-            {`[Ctrl+M] ${NF.host} ${props.baton.activeMachine()?.name ?? props.activeHostName() ?? props.baton.stats.hostname}`}
+            {`[Ctrl+L] ${NF.host} ${props.baton.activeMachine()?.name ?? props.activeHostName() ?? props.baton.stats.hostname}`}
           </text>
         </box>
       </box>

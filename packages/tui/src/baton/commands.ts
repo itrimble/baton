@@ -72,7 +72,7 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
   {
     name: "settings",
     usage: "/settings",
-    description: "Open TUI settings (theme, animations, verbosity, permissions)",
+    description: "Open TUI settings (theme, final approval, permissions)",
     aliases: ["config"],
     category: "System",
   },

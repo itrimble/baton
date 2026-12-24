@@ -189,6 +189,13 @@ export const Info = Schema.Struct({
       }),
     }),
   ).annotate({ description: "Session transcript presentation settings" }),
+  baton: Schema.optional(
+    Schema.Struct({
+      approval: Schema.optional(Schema.Literals(["orchestrator", "ask"])).annotate({
+        description: "Finish when the orchestrator approves, or ask you to confirm each finished run",
+      }),
+    }),
+  ).annotate({ description: "Baton handoff settings" }),
   tabs: Schema.optional(
     Schema.Struct({
       mode: Schema.optional(Schema.Literals(["auto", "on", "off"])).annotate({

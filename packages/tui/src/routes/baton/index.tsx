@@ -32,6 +32,7 @@ import { PermissionPrompt } from "../session/permission"
 import { getScrollAcceleration } from "../../util/scroll"
 import { emptyPrompt, usePromptHistory } from "../../prompt/history"
 import { useToast } from "../../ui/toast"
+import { reviewOutcome } from "../../baton/next-step"
 import { cliHarnessDisplayName, isCliHarnessModel } from "../../baton/subscriptions"
 import { filterSlashCommands, resolveSlashCommand } from "../../baton/commands"
 import {
@@ -81,6 +82,13 @@ export function BatonWorkspace() {
   const [animTick, setAnimTick] = createSignal(0)
   const [nowMs, setNowMs] = createSignal(Date.now())
   const [inputText, setInputText] = createSignal("")
+  const [kept, setKept] = createSignal(false)
+  const outcome = createMemo(() =>
+    reviewOutcome(baton.state, { approval: config.baton?.approval ?? "orchestrator", kept: kept() }),
+  )
+  createEffect(() => {
+    if (baton.state.phase !== "done") setKept(false)
+  })
   const [slashIndex, setSlashIndex] = createSignal(0)
   const [slashDismissed, setSlashDismissed] = createSignal(false)
   const [scrollPane, setScrollPane] = createSignal<"orchestrator" | "coder">("orchestrator")
@@ -96,7 +104,15 @@ export function BatonWorkspace() {
 
   const wide = createMemo(() => dimensions().width >= 100)
   const compactHeader = createMemo(() => dimensions().width < 118)
-  const composerHeight = createMemo(() => computeComposerHeight(inputText(), Math.max(24, dimensions().width - 8)))
+  const suggestion = createMemo(() => (mode() === "handoff" ? baton.state.suggestion : undefined))
+  const placeholder = createMemo(() => {
+    const next = suggestion()
+    if (next) return `${next}  (→ to use)`
+    if (mode() === "handoff") return "Describe a coding task for Cloud Orchestrator → Local Coder…"
+    if (mode() === "orchestrator") return "Ask the Cloud Orchestrator directly…"
+    return "Send an edit instruction directly to the Local Coder…"
+  })
+  const composerHeight = createMemo(() => computeComposerHeight(inputText() || placeholder(), Math.max(24, dimensions().width - 8)))
   const splitGrow = createMemo(() => computeSplitGrow(splitBias()))
   const paneLayout = createMemo(() =>
     computePaneLayout({
@@ -337,6 +353,11 @@ export function BatonWorkspace() {
       focusInput()
     }
   })
+
+  function keepChanges() {
+    baton.acceptReview()
+    setKept(true)
+  }
 
   function cycleMode() {
     const current = mode()
@@ -626,7 +647,7 @@ export function BatonWorkspace() {
       case "keep":
       case "accept":
       case "approve":
-        baton.acceptReview()
+        keepChanges()
         return
       case "copy":
       case "cp":
@@ -922,7 +943,8 @@ export function BatonWorkspace() {
       },
       {
         id: "baton.pick.machine",
-        bind: "ctrl+m",
+        // Not ctrl+m: most terminals send it as Enter.
+        bind: "ctrl+l",
         title: "Switch remote / Tailscale / local machine",
         group: "Baton",
         run: () => baton.openMachinePicker("coder"),
@@ -971,7 +993,6 @@ export function BatonWorkspace() {
       },
       {
         id: "baton.open.import",
-        bind: "ctrl+i",
         title: "Import global skills, plugins, and settings",
         group: "Baton",
         run: () => dialog.replace(() => <DialogBatonImport baton={baton} />),
@@ -1043,6 +1064,26 @@ export function BatonWorkspace() {
     setInputText(text)
     setSlashDismissed(true)
   }
+
+  Keymap.createLayer(() => ({
+    target: textareaTarget,
+    enabled: () =>
+      textareaTarget() !== undefined &&
+      suggestion() !== undefined &&
+      inputText() === "" &&
+      dialog.stack.length === 0 &&
+      !pendingPermission(),
+    priority: 10,
+    commands: [
+      {
+        id: "baton.suggestion.use",
+        bind: "right",
+        title: "Use the suggested next prompt",
+        group: "Baton",
+        run: () => fillCommand(suggestion() ?? ""),
+      },
+    ],
+  }))
 
   Keymap.createLayer(() => ({
     target: textareaTarget,
@@ -1456,7 +1497,12 @@ export function BatonWorkspace() {
       />
 
       {/* Interactive Review Verdict Bar */}
-      <Show when={baton.state.phase === "awaiting_user" || (baton.state.phase === "done" && baton.state.diffStats.files > 0)}>
+      <Show when={outcome() === "approved"}>
+        <text fg={theme.text.muted} wrapMode="none" flexShrink={0} paddingLeft={2}>
+          {`${NF.spark} Approved. Changes are in your folder, not committed. /revert stashes all uncommitted work.`}
+        </text>
+      </Show>
+      <Show when={outcome() === "decide"}>
         <box
           flexShrink={0}
           flexDirection="row"
@@ -1469,10 +1515,10 @@ export function BatonWorkspace() {
           paddingRight={1}
         >
           <text fg={theme.text.base} attributes={TextAttributes.BOLD} wrapMode="none">
-            {`${NF.spark} Review Ready (+${baton.state.diffStats.additions}/-${baton.state.diffStats.deletions} in ${baton.state.diffStats.files}f)`}
+            {`${NF.spark} ${baton.state.phase === "done" ? "Review Ready" : "Not approved yet"} (+${baton.state.diffStats.additions}/-${baton.state.diffStats.deletions} in ${baton.state.diffStats.files}f)`}
           </text>
           <box flexDirection="row" gap={2} flexShrink={0}>
-            <box onMouseUp={() => baton.acceptReview()}>
+            <box onMouseUp={keepChanges}>
               <text fg={theme.text.feedback.success.base} attributes={TextAttributes.BOLD} wrapMode="none">
                 [Keep Changes]
               </text>
@@ -1631,13 +1677,7 @@ export function BatonWorkspace() {
             onSubmit={() => {
               setTimeout(() => submit(), 0)
             }}
-            placeholder={
-              mode() === "handoff"
-                ? "Describe a coding task for Cloud Orchestrator → Local Coder…"
-                : mode() === "orchestrator"
-                  ? "Ask the Cloud Orchestrator directly…"
-                  : "Send an edit instruction directly to the Local Coder…"
-            }
+            placeholder={placeholder()}
             placeholderColor={theme.text.muted}
             textColor={theme.text.formfield.base}
             focusedTextColor={theme.text.formfield.base}

@@ -2,6 +2,7 @@ import { fitReviewDiff } from "./review-diff"
 import type { BatonSharedState, BatonTask, BatonTaskStatus, BatonVerdict, BatonVerdictDecision } from "./types"
 
 const MAX_TEST_OUTPUT_CHARS = 6_000
+const MAX_SUGGESTION_CHARS = 300
 
 function truncateBlock(text: string, maxChars: number, label: string): string {
   const trimmed = text.trim()
@@ -138,9 +139,10 @@ export function buildArchitectReviewPrompt(
       : []),
     "Review correctness, edge cases, and test results. End your reply with a fenced `<baton-verdict>` JSON block:",
     "```baton-verdict",
-    '{"decision":"approve","summary":"Concise 1-line summary","feedback":"Actionable feedback if revise, or empty string if approve","taskUpdates":[{"id":"t1","status":"done"}]}',
+    '{"decision":"approve","summary":"Concise 1-line summary","feedback":"Actionable feedback if revise, or empty string if approve","next":"One short prompt the user could send next","taskUpdates":[{"id":"t1","status":"done"}]}',
     "```",
     'Allowed `decision` values: `"approve"`, `"revise"`, or `"stop"`.',
+    "`next` is the single most useful next step for this project, written as a plain-language instruction under 200 characters. Do not repeat finished work.",
   ].join("\n")
 }
 
@@ -230,6 +232,10 @@ export function parseVerdictFromResponse(text: string): BatonVerdict {
             ? "Orchestrator approved the changes."
             : "Orchestrator requested revisions."
       const feedback = typeof parsed.feedback === "string" ? parsed.feedback.trim() : ""
+      const next =
+        typeof parsed.next === "string"
+          ? parsed.next.replace(/\s+/g, " ").trim().slice(0, MAX_SUGGESTION_CHARS) || undefined
+          : undefined
       const taskUpdates = Array.isArray(parsed.taskUpdates)
         ? parsed.taskUpdates
             .map((entry) => {
@@ -246,7 +252,7 @@ export function parseVerdictFromResponse(text: string): BatonVerdict {
             })
             .filter((entry): entry is { id: string; status: BatonTaskStatus } => entry !== undefined)
         : undefined
-      return { decision, summary, feedback, taskUpdates }
+      return { decision, summary, feedback, next, taskUpdates }
     } catch {
       // Fall through to heuristic parsing.
     }

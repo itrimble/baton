@@ -166,6 +166,16 @@ export const settings: Setting[] = [
     keywords: ["approve", "accept", "permission requests"],
   },
   {
+    title: "Final approval",
+    category: "Baton",
+    path: ["baton", "approval"],
+    description: "Whether a run ends when the orchestrator approves or waits for you to confirm",
+    default: "orchestrator",
+    values: ["orchestrator", "ask"],
+    labels: ["orchestrator decides", "ask me"],
+    keywords: ["review", "keep changes", "auto approve"],
+  },
+  {
     title: "Mode",
     category: "Tabs",
     path: ["tabs", "mode"],
