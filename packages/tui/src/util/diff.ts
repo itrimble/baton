@@ -37,7 +37,19 @@ export function splitAddedPatch(patch: string, size: number): AddedPatchChunk[] 
   })
 }
 
+/** Splits a patch into hunks that each parse on their own. A patch covering several files is split by file first. */
 export function splitPatchHunks(patch: string): PatchHunk[] {
+  const files = patch.split(/^(?=diff --git )/m).filter((file) => file.trim())
+  if (files.length > 1) {
+    return files.flatMap((file) => {
+      const path = /^diff --git .* b\/(.*)$/m.exec(file)?.[1]
+      return splitPatchHunks(file).map((hunk) => ({
+        ...hunk,
+        header: [path, hunk.header].filter(Boolean).join(" "),
+      }))
+    })
+  }
+
   const starts = [...patch.matchAll(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*$/gm)].map((match) => match.index)
   if (starts.length <= 1) return [{ patch }]
 
@@ -65,7 +77,8 @@ function splitRows(hunk: string) {
       index++
       continue
     }
-    if (prefix === "\\") {
+    // "\\ No newline at end of file", or a line that is not part of the hunk: no row, but always step past it.
+    if (prefix !== "+" && prefix !== "-") {
       index++
       continue
     }
