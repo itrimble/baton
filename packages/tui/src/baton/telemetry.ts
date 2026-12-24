@@ -207,6 +207,16 @@ export function inferQuantization(
   return undefined
 }
 
+/**
+ * Tokens per second from text that arrived over time. Undefined when a CLI sends its whole reply at
+ * once, because then nothing shows how fast the model wrote it.
+ */
+export function measureStreamTps(input: { chars: number; firstChars: number; streamMs: number }): number | undefined {
+  const laterChars = input.chars - input.firstChars
+  if (laterChars <= 0 || input.streamMs < 500) return undefined
+  return (laterChars / 4) * (1000 / input.streamMs)
+}
+
 export function formatBytesGiB(bytes?: number) {
   if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return "--"
   const gib = bytes / (1024 * 1024 * 1024)

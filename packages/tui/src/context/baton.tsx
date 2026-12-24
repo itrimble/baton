@@ -39,6 +39,7 @@ import { getCliHarnessId, isCliHarnessModel, runCliHarnessExec } from "../baton/
 import {
   createInitialLiveStats,
   inferQuantization,
+  measureStreamTps,
   pollLabRouterHealth,
   probeLocalEngines,
   selectActiveHost,
@@ -399,7 +400,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       if (active.model?.quant) {
         setStats("coder", "quant", active.model.quant)
       }
-      if (active.host?.tps && untrack(() => stats.coder.evalTps) === undefined) {
+      if (active.host?.tps && !isCliHarnessModel(coder) && untrack(() => stats.coder.evalTps) === undefined) {
         setStats("coder", "evalTps", active.host.tps)
       }
     }
@@ -760,6 +761,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
           }
           const startedAt = Date.now()
           let firstTokenAt: number | undefined
+          let firstChars = 0
           let lastSampleAt = 0
           setCliBusy(true)
           appendCliMessages([userMsg, assistantMsg])
@@ -774,16 +776,20 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
                 const now = Date.now()
                 if (!firstTokenAt && accumulated.length > 0) {
                   firstTokenAt = now
+                  firstChars = accumulated.length
                   setStats(input.role, "ttftMs", Math.max(1, firstTokenAt - startedAt))
                 }
                 if (firstTokenAt) {
-                  const evalMs = Math.max(100, now - firstTokenAt)
                   const estTokens = Math.max(1, Math.round(accumulated.length / 4))
-                  const liveTps = (estTokens * 1000) / evalMs
+                  const liveTps = measureStreamTps({
+                    chars: accumulated.length,
+                    firstChars,
+                    streamMs: now - firstTokenAt,
+                  })
                   setStats(input.role, "evalTps", liveTps)
                   setStats(input.role, "outputTokens", estTokens)
                   setStats(input.role, "updatedAt", now)
-                  if (now - lastSampleAt >= 700) {
+                  if (liveTps && now - lastSampleAt >= 700) {
                     lastSampleAt = now
                     pushTpsSample(input.role, liveTps)
                   }
@@ -801,9 +807,16 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
             const reasoningTokens = execResult.reasoningTokens ?? 0
             const ttftMs = execResult.ttftMs ?? (firstTokenAt ? Math.max(1, firstTokenAt - startedAt) : undefined)
             const totalDurationMs = execResult.durationMs ?? Math.max(1, endedAt - startedAt)
-            const evalMs = Math.max(80, totalDurationMs - (ttftMs ?? 0))
-            const evalTps = (outTokens * 1000) / evalMs
-            const prefillTps = ttftMs && inTokens > 0 ? (inTokens * 1000) / ttftMs : undefined
+            const streamTps = firstTokenAt
+              ? measureStreamTps({ chars: reply.length, firstChars, streamMs: endedAt - firstTokenAt })
+              : undefined
+            // Trust the CLI's own timings when it reports them; otherwise only a streamed reply has a speed.
+            const reportedMs =
+              execResult.outputTokens && execResult.ttftMs && execResult.durationMs
+                ? execResult.durationMs - execResult.ttftMs
+                : 0
+            const evalTps = reportedMs > 0 ? (outTokens * 1000) / reportedMs : streamTps
+            const prefillTps = evalTps && ttftMs && inTokens > 0 ? (inTokens * 1000) / ttftMs : undefined
             setStats(input.role, {
               evalTps,
               prefillTps,
@@ -814,7 +827,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
               durationMs: totalDurationMs,
               updatedAt: endedAt,
             })
-            pushTpsSample(input.role, evalTps)
+            if (evalTps) pushTpsSample(input.role, evalTps)
             setStats("sessionTotals", {
               turns: stats.sessionTotals.turns + 1,
               inputTokens: stats.sessionTotals.inputTokens + inTokens,

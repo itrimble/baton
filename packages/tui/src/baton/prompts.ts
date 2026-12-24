@@ -1,6 +1,6 @@
+import { fitReviewDiff } from "./review-diff"
 import type { BatonSharedState, BatonTask, BatonTaskStatus, BatonVerdict, BatonVerdictDecision } from "./types"
 
-const MAX_DIFF_CHARS = 18_000
 const MAX_TEST_OUTPUT_CHARS = 6_000
 
 function truncateBlock(text: string, maxChars: number, label: string): string {
@@ -110,6 +110,7 @@ export function buildArchitectReviewPrompt(
   const testHeader = state.testStatus.command
     ? `${state.testStatus.status.toUpperCase()} (\`${state.testStatus.command}\`, exit ${state.testStatus.exitCode ?? "n/a"})`
     : "NOT CONFIGURED"
+  const review = fitReviewDiff(state.diff)
 
   return [
     `You are the **Cloud Orchestrator (Reviewer)** reviewing Round ${state.round} of ${state.maxRounds}.`,
@@ -128,10 +129,13 @@ export function buildArchitectReviewPrompt(
     "",
     `### Unified Diff (${state.diffStats.files} files, +${state.diffStats.additions} -${state.diffStats.deletions})`,
     "```diff",
-    truncateBlock(state.diff, MAX_DIFF_CHARS, "diff"),
+    review.diff,
     "```",
     "",
     "### Instructions",
+    ...(review.cutFiles.length > 0
+      ? [`The diff was too large to send whole. Open these files before you decide: ${review.cutFiles.join(", ")}`]
+      : []),
     "Review correctness, edge cases, and test results. End your reply with a fenced `<baton-verdict>` JSON block:",
     "```baton-verdict",
     '{"decision":"approve","summary":"Concise 1-line summary","feedback":"Actionable feedback if revise, or empty string if approve","taskUpdates":[{"id":"t1","status":"done"}]}',
