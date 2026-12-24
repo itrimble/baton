@@ -16,8 +16,14 @@ import {
   formatTtft,
   renderMeterBar,
 } from "../../baton/telemetry"
-import { formatRunTiming } from "../../baton/timing"
+import { currentMilestone, type MilestoneStatus } from "../../baton/project"
+import { formatRunTiming, formatWallTime } from "../../baton/timing"
 import { taskMarker } from "./feeds"
+
+function milestoneMarker(status: MilestoneStatus): string {
+  if (status === "done") return "[x]"
+  return status === "pending" ? "[ ]" : "[~]"
+}
 
 export const DRAWER_TABS = ["tasks", "diff", "tests", "stats"] as const
 export type DrawerTab = (typeof DRAWER_TABS)[number]
@@ -115,6 +121,30 @@ export function BatonDrawer(props: {
               <box flexDirection="column" gap={0}>
                 <Show when={props.baton.state.error}>
                   <text fg={theme.text.feedback.error.base}>{`Error: ${props.baton.state.error}`}</text>
+                </Show>
+                <Show when={props.baton.state.project}>
+                  {(project) => (
+                    <box flexDirection="row" flexWrap="wrap" columnGap={2}>
+                      <For each={project().milestones}>
+                        {(milestone) => (
+                          <text
+                            fg={
+                              milestone.status === "done"
+                                ? theme.text.feedback.success.base
+                                : milestone.id === currentMilestone(project())?.id
+                                  ? theme.text.feedback.warning.base
+                                  : theme.text.muted
+                            }
+                            wrapMode="none"
+                            flexShrink={0}
+                          >
+                            {`${milestoneMarker(milestone.status)} ${milestone.id}${milestone.ms ? ` ${formatWallTime(milestone.ms)}` : ""}`}
+                          </text>
+                        )}
+                      </For>
+                      <text fg={theme.text.base}>{currentMilestone(project())?.title ?? "Whole project"}</text>
+                    </box>
+                  )}
                 </Show>
                 <Show
                   when={props.baton.state.tasks.length > 0}

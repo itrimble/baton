@@ -4,6 +4,7 @@ import type { BatonContext } from "../../context/baton"
 import { useTheme } from "../../context/theme"
 import { SplitBorder } from "../../ui/border"
 import { NF, RELAY_DOTS, providerIcon } from "../../baton/icons"
+import { projectPlace } from "../../baton/next-step"
 import { formatWallTime, runWallTime } from "../../baton/timing"
 import { formatModel } from "./feeds"
 
@@ -39,8 +40,8 @@ export function BatonHeader(props: {
       paddingRight={1}
       gap={0}
     >
-      <box flexDirection="row" justifyContent="space-between" alignItems="center">
-        <box flexDirection="row" gap={2} alignItems="center" flexShrink={1}>
+      <box flexDirection="row" justifyContent="space-between" alignItems="center" gap={2}>
+        <box flexDirection="row" gap={2} alignItems="center" flexShrink={1} minWidth={0} overflow="hidden">
           <text fg={theme.text.base} attributes={TextAttributes.BOLD} wrapMode="none" flexShrink={0}>
             {`${NF.baton} BATON`}
           </text>
@@ -48,6 +49,13 @@ export function BatonHeader(props: {
             {props.baton.state.phase.toUpperCase()}
             {props.baton.isRunning() ? ` ${RELAY_DOTS[props.animTick() % RELAY_DOTS.length]}` : ""}
           </text>
+          <Show when={projectPlace(props.baton.state)}>
+            {(place) => (
+              <text fg={theme.text.base} wrapMode="none" flexShrink={0}>
+                {place()}
+              </text>
+            )}
+          </Show>
           <text fg={theme.text.muted} wrapMode="none" flexShrink={0}>
             {`R${props.baton.state.round}/${props.baton.state.maxRounds}`}
           </text>
@@ -88,10 +96,14 @@ export function BatonHeader(props: {
               <text fg={theme.text.muted} wrapMode="none">{`[${NF.skill} Import]`}</text>
             </box>
             <box onMouseUp={props.onOpenHelp}>
-              <text fg={theme.text.faint} wrapMode="none">[Help]</text>
+              <text fg={theme.text.faint} wrapMode="none">
+                [Help]
+              </text>
             </box>
             <box onMouseUp={props.onNavigateClassic}>
-              <text fg={theme.text.faint} wrapMode="none">[Classic]</text>
+              <text fg={theme.text.faint} wrapMode="none">
+                [Classic]
+              </text>
             </box>
           </Show>
         </box>

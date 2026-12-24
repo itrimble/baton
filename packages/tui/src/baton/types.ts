@@ -1,3 +1,4 @@
+import type { BatonProject } from "./project"
 import { createRunTiming, type BatonRunTiming } from "./timing"
 
 export type ModelSelection = {
@@ -33,15 +34,7 @@ export type BatonVerdict = {
   taskUpdates?: Array<{ id: string; status: BatonTaskStatus }>
 }
 
-export type BatonPhase =
-  | "idle"
-  | "planning"
-  | "coding"
-  | "testing"
-  | "reviewing"
-  | "awaiting_user"
-  | "done"
-  | "error"
+export type BatonPhase = "idle" | "planning" | "coding" | "testing" | "reviewing" | "awaiting_user" | "done" | "error"
 
 export type BatonFeedbackEntry = {
   round: number
@@ -89,6 +82,10 @@ export type BatonSharedState = {
   suggestion: string | undefined
   /** What happened to the approved work, such as "Saved as commit 1a2b3c4 (5 files)." */
   saveNote: string | undefined
+  /** The milestones being worked through, when the goal was a whole project. */
+  project: BatonProject | undefined
+  /** Shown while Baton waits out an outage, such as "Trying again in 2m". */
+  waiting: string | undefined
   error?: string
 }
 
@@ -114,5 +111,7 @@ export function createInitialBatonState(): BatonSharedState {
     feedbackHistory: [],
     suggestion: undefined,
     saveNote: undefined,
+    project: undefined,
+    waiting: undefined,
   }
 }

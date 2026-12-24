@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js"
+import { useClient } from "../../context/client"
 import { TextAttributes, type MouseEvent, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import { useBaton } from "../../context/baton"
@@ -35,7 +36,7 @@ import { getScrollAcceleration } from "../../util/scroll"
 import { emptyPrompt, usePromptHistory } from "../../prompt/history"
 import { useToast } from "../../ui/toast"
 import { openLink } from "../../baton/links"
-import { reviewOutcome } from "../../baton/next-step"
+import { projectNote, reviewOutcome } from "../../baton/next-step"
 import { cliHarnessDisplayName, isCliHarnessModel } from "../../baton/subscriptions"
 import { filterSlashCommands, resolveSlashCommand } from "../../baton/commands"
 import {
@@ -92,6 +93,10 @@ export function BatonWorkspace() {
   )
   createEffect(() => {
     if (baton.state.phase !== "done") setKept(false)
+  })
+  const client = useClient()
+  createEffect(() => {
+    if (client.connection.status() === "connected") void untrack(() => baton.continueProject({ interrupted: true }))
   })
   const [slashIndex, setSlashIndex] = createSignal(0)
   const [slashDismissed, setSlashDismissed] = createSignal(false)
@@ -377,7 +382,7 @@ export function BatonWorkspace() {
   })
 
   function keepChanges() {
-    baton.acceptReview()
+    void baton.acceptReview()
     setKept(true)
   }
 
@@ -557,6 +562,10 @@ export function BatonWorkspace() {
         toast.show({ variant: "info", message: `Max rounds set to ${baton.state.maxRounds}` })
         return
       }
+      case "continue":
+      case "resume":
+        void baton.continueProject()
+        return
       case "abort":
       case "stop":
         void baton.abort()
@@ -685,7 +694,7 @@ export function BatonWorkspace() {
       case "exit":
       case "quit":
       case "q":
-        if (baton.isRunning()) void baton.abort()
+        if (baton.isRunning()) void baton.abort({ closing: true })
         exit()
         return
       default:
@@ -1530,13 +1539,37 @@ export function BatonWorkspace() {
         onCopyDiff={() => copyTarget("diff")}
       />
 
+      <Show
+        when={
+          baton.runsInOtherWindow() ? "Another Baton window is working on this project." : projectNote(baton.state)
+        }
+      >
+        {(note) => (
+          <box flexShrink={0} flexDirection="row" gap={2} paddingLeft={2} paddingRight={2}>
+            <text
+              fg={baton.state.project?.status === "paused" ? theme.text.feedback.warning.base : theme.text.base}
+              flexShrink={1}
+            >
+              {`${NF.spark} ${note()}`}
+            </text>
+            <Show when={baton.state.project?.status === "paused" && !baton.isRunning() && !baton.runsInOtherWindow()}>
+              <box onMouseUp={() => void baton.continueProject()} flexShrink={0}>
+                <text fg={theme.text.action.primary.base} attributes={TextAttributes.BOLD} wrapMode="none">
+                  [Continue]
+                </text>
+              </box>
+            </Show>
+          </box>
+        )}
+      </Show>
+
       {/* Interactive Review Verdict Bar */}
-      <Show when={outcome() === "approved"}>
+      <Show when={outcome() === "approved" && baton.state.project?.status !== "finished"}>
         <text fg={theme.text.muted} wrapMode="none" flexShrink={0} paddingLeft={2}>
           {`${NF.spark} Approved. ${baton.state.saveNote ?? "/keep commits the changes."}`}
         </text>
       </Show>
-      <Show when={outcome() === "decide"}>
+      <Show when={outcome() === "decide" && !(baton.state.project && baton.state.diffStats.files === 0)}>
         <box
           flexShrink={0}
           flexDirection="row"
