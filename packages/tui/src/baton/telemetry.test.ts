@@ -6,6 +6,7 @@ import {
   parseLabRouterHealth,
   parseLabRouterModels,
   renderMeterBar,
+  formatReadout,
 } from "./telemetry"
 
 describe("baton telemetry meters and lab-router parsers", () => {
@@ -156,5 +157,40 @@ describe("baton telemetry meters and lab-router parsers", () => {
       source: "card",
     })
     expect(models[1]?.status).toBe("unavailable")
+  })
+})
+
+describe("header readout", () => {
+  const input = {
+    folder: "build-qwen4",
+    host: "strix1",
+    tps: 122,
+    promptTps: 3544,
+    firstTokenMs: 678,
+    kvUsed: 176 * 1024,
+    kvTotal: 512 * 1024,
+    context: 384 * 1024,
+    quant: "GGUF",
+    memoryUsed: 35 * 1024 ** 3,
+    memoryTotal: 116 * 1024 ** 3,
+  }
+  it("labels every number", () => {
+    const line = formatReadout(input, 200)
+    for (const text of [
+      "writing 122 tok/s",
+      "reading 3,544 tok/s",
+      "first word 678ms",
+      "cache 176k of 512k",
+      "context 384k",
+    ])
+      expect(line).toContain(text)
+    expect(line).toContain("(30%)")
+  })
+  it("drops the least useful numbers first and leaves out missing ones", () => {
+    const narrow = formatReadout(input, 90)
+    expect(narrow.length).toBeLessThanOrEqual(90)
+    expect(narrow).toContain("writing 122 tok/s")
+    expect(narrow).not.toContain("GGUF")
+    expect(formatReadout({ folder: "app", host: "mac" }, 90)).not.toContain("--")
   })
 })

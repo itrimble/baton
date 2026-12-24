@@ -1,3 +1,4 @@
+import { tidyFeedback } from "./feedback"
 import { fitReviewDiff } from "./review-diff"
 import type { BatonSharedState, BatonTask, BatonTaskStatus, BatonVerdict, BatonVerdictDecision } from "./types"
 
@@ -139,9 +140,10 @@ export function buildArchitectReviewPrompt(
       : []),
     "Review correctness, edge cases, and test results. End your reply with a fenced `<baton-verdict>` JSON block:",
     "```baton-verdict",
-    '{"decision":"approve","summary":"Concise 1-line summary","feedback":"Actionable feedback if revise, or empty string if approve","next":"One short prompt the user could send next","taskUpdates":[{"id":"t1","status":"done"}]}',
+    '{"decision":"approve","summary":"Concise 1-line summary","feedback":"1. `src/file.js`: what to fix\\n2. `src/other.js`: what to fix","next":"One short prompt the user could send next","taskUpdates":[{"id":"t1","status":"done"}]}',
     "```",
     'Allowed `decision` values: `"approve"`, `"revise"`, or `"stop"`.',
+    "`feedback` is for `revise`: a numbered list, one fix per line separated by \\n, with file names and code in backticks. Leave it empty when you approve.",
     "`next` is the single most useful next step for this project, written as a plain-language instruction under 200 characters. Do not repeat finished work.",
   ].join("\n")
 }
@@ -237,7 +239,7 @@ export function parseVerdictFromResponse(text: string): BatonVerdict {
           : decision === "approve"
             ? "Orchestrator approved the changes."
             : "Orchestrator requested revisions."
-      const feedback = typeof parsed.feedback === "string" ? parsed.feedback.trim() : ""
+      const feedback = typeof parsed.feedback === "string" ? tidyFeedback(parsed.feedback) : ""
       const next = typeof parsed.next === "string" ? parseSuggestion(parsed.next) : undefined
       const taskUpdates = Array.isArray(parsed.taskUpdates)
         ? parsed.taskUpdates

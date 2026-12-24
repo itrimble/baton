@@ -39,6 +39,8 @@ export type ToolPreviewLine = {
 }
 
 export type FormattedToolPreview = {
+  /** Set when every line is source code, so the pane can colour it. */
+  filetype?: string
   header?: string
   lines: ToolPreviewLine[]
   truncatedCount: number
@@ -49,6 +51,7 @@ const VERDICT_BLOCK_RE = /```baton-verdict\b[\s\S]*?```|<baton-verdict>[\s\S]*?<
 const PENDING_FENCE_RE = /```baton-(tasks|verdict)\b[\s\S]*$/i
 const PENDING_XML_RE = /<baton-(tasks|verdict)\b[^>]*>[\s\S]*$/i
 
+const MAX_RESULT_LINES = 4
 const FILE_EDIT_TOOLS = new Set(["edit", "write", "multiedit", "apply_patch", "patch"])
 
 const TOOL_GLYPHS: Record<string, () => string> = {
@@ -239,6 +242,40 @@ function takeTail(lines: readonly ToolPreviewLine[], maxLines: number, header?: 
   }
 }
 
+type ScriptCall = { name: string; target: string }
+
+/** What a script did, taken from the tool calls it made. */
+function readScriptCalls(part: SessionMessageAssistantTool): ScriptCall[] {
+  const calls = readMetadataRecord(part)?.toolCalls
+  if (!Array.isArray(calls)) return []
+  return calls.flatMap((call) => {
+    if (!isRecord(call)) return []
+    const name = readStringField(call, "name") ?? readStringField(call, "tool")
+    if (!name) return []
+    const input = isRecord(call.input) ? call.input : call
+    const command = readStringField(input, "command")
+    const target = command
+      ? commandTitle(command)
+      : ["filePath", "path", "target", "pattern", "query", "url"]
+          .map((key) => readStringField(input, key))
+          .find((value) => value !== undefined)
+    return [{ name: name.toLowerCase(), target: target ?? "" }]
+  })
+}
+
+/** The first line that does something, skipping the folder change and headings that agents like to start with. */
+function commandTitle(command: string): string {
+  const lines = splitContentLines(command)
+    .map((line) => line.trim().replace(/^cd\s+(?:"[^"]*"|'[^']*'|[^\s;&]+)\s*(?:&&|;)\s*/, ""))
+    .filter(Boolean)
+  return lines.find((line) => !/^(cd|echo|set|export)\s|^#/.test(line)) ?? lines[0] ?? ""
+}
+
+function scriptTitle(code: string): string {
+  const lines = splitContentLines(code).filter((line) => line.trim() && !line.trim().startsWith("// @input:"))
+  return lines.length > 0 ? commandTitle(lines.join("\n")) : "script"
+}
+
 type MetadataFileChange = {
   file: string
   patch: string
@@ -253,9 +290,7 @@ function readMetadataFiles(part: SessionMessageAssistantTool): MetadataFileChang
   for (const item of raw) {
     if (!isRecord(item)) continue
     const file =
-      readStringField(item, "file") ??
-      readStringField(item, "relativePath") ??
-      readStringField(item, "filePath")
+      readStringField(item, "file") ?? readStringField(item, "relativePath") ?? readStringField(item, "filePath")
     if (!file) continue
     const patch = typeof item.patch === "string" ? item.patch : ""
     const additions = typeof item.additions === "number" ? item.additions : undefined
@@ -337,8 +372,7 @@ export function formatToolSummary(part: SessionMessageAssistantTool): FormattedT
   const key = part.name.toLowerCase()
   const icon = (TOOL_GLYPHS[key] ?? (() => NF.cube))()
   const changedFiles = readMetadataFiles(part)
-  let rawTarget =
-    readToolStringField(part, ["filePath", "path", "command", "pattern", "query", "url"]) ?? ""
+  let rawTarget = readToolStringField(part, ["filePath", "path", "command", "pattern", "query", "url"]) ?? ""
 
   if (key === "execute") {
     if (changedFiles.length === 1) {
@@ -347,14 +381,26 @@ export function formatToolSummary(part: SessionMessageAssistantTool): FormattedT
       rawTarget = `${changedFiles[0]?.file} (+${changedFiles.length - 1} more)`
     } else if (!rawTarget) {
       const code = readToolStringField(part, ["code"])
-      if (code) {
-        const firstLine = splitContentLines(code).find((line) => line.trim().length > 0)
-        rawTarget = firstLine ? firstLine.trim() : "script"
-      }
+      if (code) rawTarget = scriptTitle(code)
     }
   }
 
-  const label = part.name
+  const calls = key === "execute" && changedFiles.length === 0 ? readScriptCalls(part) : []
+  const written = calls.filter((call) => FILE_EDIT_TOOLS.has(call.name))
+  const main = written[0] ?? calls[0]
+  if (main) {
+    const others = new Set((written.length > 0 ? written : calls).map((call) => `${call.name} ${call.target}`)).size - 1
+    return {
+      icon: (TOOL_GLYPHS[main.name] ?? (() => NF.cube))(),
+      label: main.name,
+      target: `${compactTarget(main.target)}${others > 0 ? ` (+${others} more)` : ""}`,
+      durationLabel: formatDurationMs(part),
+      isFileEdit: written.length > 0,
+      status: part.state.status,
+    }
+  }
+
+  const label = key === "execute" ? (changedFiles.length > 0 ? "edit" : "script") : part.name
   const target = rawTarget ? compactTarget(rawTarget) : ""
   const durationLabel = formatDurationMs(part)
   const isFileEdit = FILE_EDIT_TOOLS.has(key) || (key === "execute" && changedFiles.length > 0)
@@ -397,10 +443,12 @@ export function formatToolCodePreview(
   if (key === "write") {
     const content = readToolStringField(part, ["content"], true)
     if (!content) return undefined
-    const lines = splitContentLines(content).map((line): ToolPreviewLine => ({
-      kind: "add",
-      text: clampLine(`+ ${line}`),
-    }))
+    const lines = splitContentLines(content).map(
+      (line): ToolPreviewLine => ({
+        kind: "add",
+        text: clampLine(`+ ${line}`),
+      }),
+    )
     if (lines.length === 0) return undefined
     if (streaming) return takeTail(lines, limit, "Streaming file…")
     return takeHead(lines, limit)
@@ -417,16 +465,20 @@ export function formatToolCodePreview(
       }
     }
     const removed = oldText
-      ? splitContentLines(oldText).map((line): ToolPreviewLine => ({
-          kind: "remove",
-          text: clampLine(`- ${line}`),
-        }))
+      ? splitContentLines(oldText).map(
+          (line): ToolPreviewLine => ({
+            kind: "remove",
+            text: clampLine(`- ${line}`),
+          }),
+        )
       : []
     const added = newText
-      ? splitContentLines(newText).map((line): ToolPreviewLine => ({
-          kind: "add",
-          text: clampLine(`+ ${line}`),
-        }))
+      ? splitContentLines(newText).map(
+          (line): ToolPreviewLine => ({
+            kind: "add",
+            text: clampLine(`+ ${line}`),
+          }),
+        )
       : []
     if (removed.length === 0 && added.length === 0) return undefined
     if (streaming && added.length > 0) {
@@ -460,25 +512,31 @@ export function formatToolCodePreview(
   }
 
   if (key === "execute") {
-    const lines: ToolPreviewLine[] = []
-    const toolCalls = readMetadataRecord(part)?.toolCalls
-    if (Array.isArray(toolCalls)) {
-      for (const call of toolCalls) {
-        if (!isRecord(call)) continue
-        const name = readStringField(call, "name") ?? readStringField(call, "tool")
-        const target = readStringField(call, "target") ?? readStringField(call, "path") ?? ""
-        if (name) lines.push({ kind: "meta", text: clampLine(`→ ${name}${target ? ` ${target}` : ""}`) })
-      }
-    }
+    const calls = readScriptCalls(part)
+    // The title already names a single call, so list them only when there are more.
+    const lines =
+      calls.length > 1
+        ? calls.map((call): ToolPreviewLine => ({ kind: "meta", text: clampLine(`→ ${call.name} ${call.target}`) }))
+        : []
     const code = readToolStringField(part, ["code"], true)
     const codeLines = code
       ? splitContentLines(code).map((line): ToolPreviewLine => ({ kind: "code", text: clampLine(line) }))
       : []
     const errorText = readToolErrorText(part)
     if (streaming && codeLines.length > 0) {
-      return takeTail(codeLines, limit, "Streaming script…")
+      return { ...takeTail(codeLines, limit, "Writing script…"), filetype: "typescript" }
     }
-    if (lines.length > 0) {
+    if (calls.length > 0) {
+      const output = errorText ? undefined : readToolOutputText(part)
+      const results = output ? splitContentLines(output.replace(/^Logs:\n/, "")).filter((line) => line.trim()) : []
+      if (results.length > 0) {
+        const shownCalls = lines.slice(0, limit - 2)
+        const shown = results.slice(-Math.min(MAX_RESULT_LINES, limit - shownCalls.length))
+        return {
+          lines: [...shownCalls, ...shown.map((line): ToolPreviewLine => ({ kind: "code", text: clampLine(line) }))],
+          truncatedCount: lines.length - shownCalls.length + results.length - shown.length,
+        }
+      }
       if (errorText) {
         for (const errLine of splitContentLines(errorText).slice(0, 4)) {
           lines.push({ kind: "remove", text: clampLine(errLine) })
@@ -487,7 +545,7 @@ export function formatToolCodePreview(
       return takeHead(lines, limit)
     }
     if (codeLines.length > 0) {
-      return takeHead(codeLines, limit)
+      return { ...takeHead(codeLines, limit), filetype: "typescript" }
     }
     if (errorText) {
       return takeTail(

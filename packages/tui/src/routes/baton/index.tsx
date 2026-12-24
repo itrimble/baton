@@ -45,8 +45,8 @@ import {
   type SplitBias,
   type ZoomTarget,
 } from "../../baton/format"
-import { NF, batonPassBanner, phaseTagline, providerIcon, renderSparkline } from "../../baton/icons"
-import { formatBytesGiB, formatContextKi, formatTps, formatTtft, selectActiveHost } from "../../baton/telemetry"
+import { NF, batonPassBanner, phaseTagline, providerIcon } from "../../baton/icons"
+import { formatReadout, selectActiveHost } from "../../baton/telemetry"
 import { BatonDrawer, DRAWER_TABS, type DrawerTab } from "./drawer"
 import {
   CliMessageFeed,
@@ -1166,20 +1166,22 @@ export function BatonWorkspace() {
     const fallbackHost = cluster.host
     // The host's speed belongs to its local model, so never show it for a CLI subscription.
     const roleModel = isOrchPhase ? baton.state.orchestratorModel : baton.state.coderModel
-    const evalVal = roleTiming.evalTps ?? (isCliHarnessModel(roleModel) ? undefined : fallbackHost?.tps)
-    const prefillVal = roleTiming.prefillTps
-    const ttftVal = roleTiming.ttftMs
-    const quantVal = roleTiming.quant ?? cluster.model?.quant ?? "--"
-    const kvStr = fallbackHost?.kvPoolTokens
-      ? `${formatContextKi(fallbackHost.kvUsedTokens)}/${formatContextKi(fallbackHost.kvPoolTokens)}`
-      : "--"
-    const ctxStr = cluster.model?.ctx ? ` · ctx ${formatContextKi(cluster.model.ctx)}` : ""
-    const vramStr = fallbackHost?.gttTotalBytes
-      ? `${formatBytesGiB(fallbackHost.gttUsedBytes)}/${formatBytesGiB(fallbackHost.gttTotalBytes)}(${fallbackHost.gttUsedPct ?? 0}%)`
-      : "--"
-    const hostLabel = fallbackHost?.name ?? baton.stats.hostname
-    const spark = renderSparkline(roleTiming.tpsHistory, 6)
-    return `${NF.host} ${hostLabel} · ${NF.folder} ${baton.stats.projectFolder} · ${NF.speed} ${formatTps(evalVal)}t/s ${spark} · prefill ${formatTps(prefillVal)} · ${NF.clock} ${formatTtft(ttftVal)} · ${NF.kv} kv ${kvStr}${ctxStr} · ${NF.quant} ${quantVal} · ${NF.chip} ${vramStr}`
+    return formatReadout(
+      {
+        folder: baton.stats.projectFolder,
+        host: fallbackHost?.name ?? baton.stats.hostname,
+        tps: roleTiming.evalTps ?? (isCliHarnessModel(roleModel) ? undefined : fallbackHost?.tps),
+        promptTps: roleTiming.prefillTps,
+        firstTokenMs: roleTiming.ttftMs,
+        kvUsed: fallbackHost?.kvUsedTokens,
+        kvTotal: fallbackHost?.kvPoolTokens,
+        context: cluster.model?.ctx,
+        quant: roleTiming.quant ?? cluster.model?.quant,
+        memoryUsed: fallbackHost?.gttUsedBytes,
+        memoryTotal: fallbackHost?.gttTotalBytes,
+      },
+      dimensions().width - 4,
+    )
   })
 
   const relayStatusBanner = createMemo(() => {

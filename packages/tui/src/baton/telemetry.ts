@@ -1,3 +1,4 @@
+import { NF } from "./icons"
 import os from "os"
 import path from "path"
 import type { ModelSelection } from "./types"
@@ -187,7 +188,7 @@ export function inferQuantization(
       ? `${selection} ${extraHint ?? ""}`
       : selection
         ? `${selection.providerID}/${selection.modelID} ${extraHint ?? ""}`
-        : extraHint ?? ""
+        : (extraHint ?? "")
   if (!raw.trim()) return undefined
 
   for (const rule of QUANT_PATTERNS) {
@@ -228,6 +229,64 @@ export function formatTps(tps?: number) {
   if (tps === undefined || !Number.isFinite(tps) || tps <= 0) return "--"
   if (tps >= 100) return `${Math.round(tps)}`
   return tps.toFixed(1)
+}
+
+/**
+ * The one-line readout under the header. Every number says what it is, and the least useful ones go first when the
+ * window is narrow.
+ */
+export function formatReadout(
+  input: {
+    folder: string
+    host: string
+    tps?: number
+    promptTps?: number
+    firstTokenMs?: number
+    kvUsed?: number
+    kvTotal?: number
+    context?: number
+    quant?: string
+    memoryUsed?: number
+    memoryTotal?: number
+  },
+  width: number,
+): string {
+  const speed = (tps: number) => `${Math.round(tps).toLocaleString("en-US")} tok/s`
+  const share = (used: number, total: number) => `${Math.round((used / total) * 100)}%`
+  // Lower rank stays longest.
+  const parts = [
+    { rank: 0, text: `${NF.host} ${input.host}` },
+    { rank: 1, text: `${NF.folder} ${input.folder}` },
+    { rank: 2, text: input.tps ? `${NF.speed} writing ${speed(input.tps)}` : "" },
+    { rank: 5, text: input.promptTps ? `reading ${speed(input.promptTps)}` : "" },
+    { rank: 4, text: input.firstTokenMs ? `${NF.clock} first word ${formatTtft(input.firstTokenMs)}` : "" },
+    {
+      rank: 6,
+      text:
+        input.kvUsed !== undefined && input.kvTotal
+          ? `${NF.kv} cache ${formatContextKi(input.kvUsed)} of ${formatContextKi(input.kvTotal)}`
+          : "",
+    },
+    { rank: 7, text: input.context ? `context ${formatContextKi(input.context)}` : "" },
+    { rank: 8, text: input.quant ? `${NF.quant} ${input.quant}` : "" },
+    {
+      rank: 3,
+      text:
+        input.memoryUsed && input.memoryTotal
+          ? `${NF.chip} memory ${formatBytesGiB(input.memoryUsed)} of ${formatBytesGiB(input.memoryTotal)} (${share(input.memoryUsed, input.memoryTotal)})`
+          : "",
+    },
+  ].filter((part) => part.text)
+  const fits = (rank: number) =>
+    parts
+      .filter((part) => part.rank <= rank)
+      .map((part) => part.text)
+      .join(" · ")
+  const best = parts
+    .map((part) => part.rank)
+    .toSorted((a, b) => b - a)
+    .find((rank) => fits(rank).length <= width)
+  return fits(best ?? 0)
 }
 
 export function formatTtft(ms?: number) {
@@ -420,24 +479,16 @@ export function parseLabRouterHealth(payload: unknown, url = defaultLabRouterHea
     const kvPoolTokens = asNumber(fHost?.kv_pool)
     const kvFreeTokens = asNumber(fHost?.kv_free)
     const kvUsedTokens =
-      kvPoolTokens !== undefined && kvFreeTokens !== undefined
-        ? Math.max(0, kvPoolTokens - kvFreeTokens)
-        : undefined
+      kvPoolTokens !== undefined && kvFreeTokens !== undefined ? Math.max(0, kvPoolTokens - kvFreeTokens) : undefined
     const kvUsedPct =
-      kvPoolTokens && kvUsedTokens !== undefined
-        ? Math.round((kvUsedTokens / kvPoolTokens) * 100)
-        : undefined
+      kvPoolTokens && kvUsedTokens !== undefined ? Math.round((kvUsedTokens / kvPoolTokens) * 100) : undefined
 
     const gttTotalBytes = asNumber(box?.gtt_total)
     const gttUsedBytes = asNumber(box?.gtt_used)
     const gttFreeBytes =
-      gttTotalBytes !== undefined && gttUsedBytes !== undefined
-        ? Math.max(0, gttTotalBytes - gttUsedBytes)
-        : undefined
+      gttTotalBytes !== undefined && gttUsedBytes !== undefined ? Math.max(0, gttTotalBytes - gttUsedBytes) : undefined
     const gttUsedPct =
-      gttTotalBytes && gttUsedBytes !== undefined
-        ? Math.round((gttUsedBytes / gttTotalBytes) * 100)
-        : undefined
+      gttTotalBytes && gttUsedBytes !== undefined ? Math.round((gttUsedBytes / gttTotalBytes) * 100) : undefined
 
     const rawLock = asString(box?.lock)
     const lock = rawLock && rawLock.trim().length > 0 ? rawLock.trim() : asString(box?.lock_raw)?.trim() || undefined
@@ -525,7 +576,10 @@ function modelsUrlFromHealthUrl(healthUrl: string) {
   return `${healthUrl.replace(/\/+$/, "")}/v1/models`
 }
 
-export async function pollLabRouterHealth(url = defaultLabRouterHealthUrl(), timeoutMs = 1500): Promise<LabRouterSnapshot> {
+export async function pollLabRouterHealth(
+  url = defaultLabRouterHealthUrl(),
+  timeoutMs = 1500,
+): Promise<LabRouterSnapshot> {
   const modelsUrl = modelsUrlFromHealthUrl(url)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -590,7 +644,12 @@ export async function pollLabRouterHealth(url = defaultLabRouterHealthUrl(), tim
 export const LAB_SNAPSHOT_GRACE_MS = 30_000
 
 export function shouldKeepLabSnapshot(previous: LabRouterSnapshot, next: LabRouterSnapshot, now = Date.now()): boolean {
-  return !next.reachable && previous.reachable && previous.hosts.length > 0 && now - previous.fetchedAt < LAB_SNAPSHOT_GRACE_MS
+  return (
+    !next.reachable &&
+    previous.reachable &&
+    previous.hosts.length > 0 &&
+    now - previous.fetchedAt < LAB_SNAPSHOT_GRACE_MS
+  )
 }
 
 export function selectActiveHost(snapshot: LabRouterSnapshot, modelID?: string, preferredHost?: string) {
@@ -641,24 +700,11 @@ export function parseLlamaCppMetrics(raw: string): {
   kvUsedPct?: number
   activeCount: number
 } {
-  const tps = parsePrometheusMetric(raw, [
-    "llamacpp:predicted_tokens_seconds",
-    "llamacpp_predicted_tokens_seconds",
-  ])
-  const promptTps = parsePrometheusMetric(raw, [
-    "llamacpp:prompt_tokens_seconds",
-    "llamacpp_prompt_tokens_seconds",
-  ])
-  const kvRatio = parsePrometheusMetric(raw, [
-    "llamacpp:kv_cache_usage_ratio",
-    "llamacpp_kv_cache_usage_ratio",
-  ])
-  const active = parsePrometheusMetric(raw, [
-    "llamacpp:requests_processing",
-    "llamacpp_requests_processing",
-  ])
-  const kvUsedPct =
-    kvRatio !== undefined ? Math.round(Math.min(1, Math.max(0, kvRatio)) * 100) : undefined
+  const tps = parsePrometheusMetric(raw, ["llamacpp:predicted_tokens_seconds", "llamacpp_predicted_tokens_seconds"])
+  const promptTps = parsePrometheusMetric(raw, ["llamacpp:prompt_tokens_seconds", "llamacpp_prompt_tokens_seconds"])
+  const kvRatio = parsePrometheusMetric(raw, ["llamacpp:kv_cache_usage_ratio", "llamacpp_kv_cache_usage_ratio"])
+  const active = parsePrometheusMetric(raw, ["llamacpp:requests_processing", "llamacpp_requests_processing"])
+  const kvUsedPct = kvRatio !== undefined ? Math.round(Math.min(1, Math.max(0, kvRatio)) * 100) : undefined
   return {
     tps: tps && tps > 0 ? tps : undefined,
     promptTps: promptTps && promptTps > 0 ? promptTps : undefined,
@@ -689,7 +735,10 @@ export function parseOpenAiModels(json: unknown, hostName: string, engine: strin
   return models
 }
 
-export function parseOllamaPs(json: unknown, hostName = "ollama"): {
+export function parseOllamaPs(
+  json: unknown,
+  hostName = "ollama",
+): {
   host?: LabHostTelemetry
   models: LabActiveModel[]
 } {
@@ -725,8 +774,7 @@ export function parseOllamaPs(json: unknown, hostName = "ollama"): {
     activeCount: models.length,
     gttUsedBytes: vramUsedBytes > 0 ? vramUsedBytes : undefined,
     gttTotalBytes: totalSizeBytes > 0 ? totalSizeBytes : undefined,
-    gttFreeBytes:
-      totalSizeBytes > 0 && vramUsedBytes >= 0 ? Math.max(0, totalSizeBytes - vramUsedBytes) : undefined,
+    gttFreeBytes: totalSizeBytes > 0 && vramUsedBytes >= 0 ? Math.max(0, totalSizeBytes - vramUsedBytes) : undefined,
     gttUsedPct: totalSizeBytes > 0 ? Math.round((vramUsedBytes / totalSizeBytes) * 100) : undefined,
   }
   return { host, models }
