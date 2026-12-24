@@ -101,6 +101,39 @@ describe("project copies", () => {
     expect(await fs.readdir(path.join(root, "../elsewhere"))).toEqual([])
   })
 
+  test("never writes through a link that the other coder made", async () => {
+    // Mac disks usually ignore case, so `Out` and `out` are the same place there.
+    for (const link of process.platform === "darwin" ? ["out", "Out"] : ["out"]) {
+      const { root, open } = await setup({ "a.txt": "one\n" })
+      const { copies } = await open()
+      const elsewhere = path.join(root, "../elsewhere")
+      await fs.mkdir(elsewhere)
+      await fs.symlink(elsewhere, path.join(copies[0]!.root, link))
+      await write(copies[1]!.root, { "out/x.txt": "x\n" })
+      expect(await landCopies(root, copies)).toEqual({ conflicts: [link], blocked: [] })
+      expect(await fs.readdir(elsewhere)).toEqual([])
+      expect((await fs.lstat(path.join(root, "out"))).isDirectory()).toBe(true)
+      expect(await read(root, "out/x.txt")).toBe("x\n")
+    }
+  })
+
+  test("keeps files out of the diff that only this checkout ignores", async () => {
+    const { root, open } = await setup({ "a.txt": "one\n" })
+    await write(root, { ".git/info/exclude": "private.txt\n", ".git/my-ignores": "local.txt\n" })
+    await runCmd(root, ["git", "config", "core.excludesFile", ".git/my-ignores"])
+    await write(root, { "private.txt": "secret\n", "local.txt": "secret\n" })
+    const { copies } = await open()
+    const copy = copies[0]!
+    await write(copy.root, { "a.txt": "two\n", "private.txt": "changed\n", "local.txt": "changed\n" })
+    const { diff, stats } = await captureWorkingDiff(copy.directory, copy.base)
+    expect(stats.files).toBe(1)
+    expect(diff).not.toMatch(/private|local|secret/)
+    await landCopies(root, [copy])
+    expect(await read(root, "a.txt")).toBe("two\n")
+    expect(await read(root, "private.txt")).toBe("secret\n")
+    expect(await read(root, "local.txt")).toBe("secret\n")
+  })
+
   test("combines two copies and names the files that clash", async () => {
     const lines = Array.from({ length: 20 }, (_, index) => `line ${index}`)
     const edit = (at: number, text: string) => lines.map((line, index) => (index === at ? text : line)).join("\n")

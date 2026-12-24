@@ -68,6 +68,7 @@ async function makeCopy(root: string, target: string, inside: string): Promise<P
   // Store every file byte for byte, so a landed file is compared with exactly what was copied.
   await fs.mkdir(path.join(target, ".git", "info"), { recursive: true })
   await fs.writeFile(path.join(target, ".git", "info", "attributes"), "* -text -filter -ident\n")
+  await copyIgnoreRules(root, target, git)
   const tracked = (await runCmd(root, ["git", "ls-files", "-z"])).stdout.split("\0").filter(Boolean)
   const present = await Promise.all(
     tracked.map(async (file) => ((await readFile(path.join(target, file))) === undefined ? [] : [file])),
@@ -80,11 +81,21 @@ async function makeCopy(root: string, target: string, inside: string): Promise<P
   return { root: target, directory: path.join(target, inside), base }
 }
 
+/** A project's own ignore rules can sit outside its files. Without them, private files would show up as changes. */
+async function copyIgnoreRules(root: string, target: string, git: (argv: string[]) => Promise<string>) {
+  const exclude = await runCmd(root, ["git", "rev-parse", "--git-path", "info/exclude"])
+  if (exclude.code !== 0) throw new Error("Couldn't read this project's ignore rules.")
+  const rules = await readFile(path.resolve(root, exclude.stdout.trim()))
+  if (rules) await fs.writeFile(path.join(target, ".git", "info", "exclude"), rules)
+  const file = (await runCmd(root, ["git", "config", "--type=path", "--get", "core.excludesFile"])).stdout.trim()
+  if (file) await git(["config", "core.excludesFile", path.resolve(root, file)])
+}
+
 /** Bring the copies' changes into the project. Changes are uncommitted, like a coder working in place. */
 export async function landCopies(root: string, copies: readonly ProjectCopy[]): Promise<LandResult> {
   const changed = await Promise.all(copies.map(changedFiles))
   const files = [...new Set(changed.flatMap((list) => [...list]))].sort()
-  const plans = await Promise.all(
+  const merged = await Promise.all(
     files.map(async (file) => {
       const sides = copies.filter((_, index) => changed[index]!.has(file))
       const [base, current, ...results] = await Promise.all([
@@ -92,24 +103,32 @@ export async function landCopies(root: string, copies: readonly ProjectCopy[]): 
         readFile(path.join(root, file)),
         ...sides.map((copy) => readFile(path.join(copy.root, file))),
       ])
-      const merged =
+      const result =
         results.length === 1 || sameFile(results[0], results[1])
           ? { data: results[0], conflict: false }
           : await mergeFile(base, results[0], results[1])
-      const free = sameFile(current, base) || sameFile(current, merged.data)
       // Copying the file itself keeps its mode, and keeps a link a link.
-      const whole = sides.find((_, index) => sameFile(results[index], merged.data))
+      const whole = sides.find((_, index) => sameFile(results[index], result.data))
       return {
         file,
-        ...merged,
-        free,
+        ...result,
+        base,
+        current,
         from: whole && path.join(whole.root, file),
         like: path.join(sides[0]!.root, file),
       }
     }),
   )
+  // One coder can make a file or link where the other made a folder. Keep the folder, so nothing goes through the link.
+  const folders = new Set(merged.flatMap((plan) => (plan.data ? parentFolders(plan.file).map(diskName) : [])))
+  const plans = merged.map((plan) =>
+    plan.data && folders.has(diskName(plan.file)) ? { ...plan, data: undefined, conflict: true } : plan,
+  )
   const outside = await Promise.all(plans.map((plan) => leavesProject(root, plan.file)))
-  const blocked = plans.flatMap((plan, index) => (plan.free && !outside[index] ? [] : [plan.file]))
+  const blocked = plans.flatMap((plan, index) => {
+    const free = sameFile(plan.current, plan.base) || sameFile(plan.current, plan.data)
+    return free && !outside[index] ? [] : [plan.file]
+  })
   if (blocked.length > 0) return { conflicts: [], blocked }
 
   // Deleted files go first: a new folder may take the name of a deleted file.
@@ -117,6 +136,7 @@ export async function landCopies(root: string, copies: readonly ProjectCopy[]): 
   for (const plan of plans) {
     if (!plan.data) continue
     const target = path.join(root, plan.file)
+    if (await leavesProject(root, plan.file)) throw new Error(`${plan.file} is behind a link, so it wasn't written.`)
     await fs.mkdir(path.dirname(target), { recursive: true })
     await fs.rm(target, { force: true })
     if (plan.from) {
@@ -186,17 +206,24 @@ function sameFile(a: Buffer | undefined, b: Buffer | undefined): boolean {
 
 /** True when a folder on the way to the file is a link to somewhere else. */
 async function leavesProject(root: string, file: string): Promise<boolean> {
-  const parts = path
-    .dirname(file)
-    .split(path.sep)
-    .filter((part) => part && part !== ".")
   const links = await Promise.all(
-    parts.map(async (_, index) => {
-      const info = await fs.lstat(path.join(root, ...parts.slice(0, index + 1))).catch(() => undefined)
+    parentFolders(file).map(async (folder) => {
+      const info = await fs.lstat(path.join(root, folder)).catch(() => undefined)
       return Boolean(info?.isSymbolicLink())
     }),
   )
   return links.includes(true)
+}
+
+/** Every folder above a file, such as `a` and `a/b` for `a/b/c.txt`. */
+function parentFolders(file: string): string[] {
+  const parts = file.split("/").slice(0, -1)
+  return parts.map((_, index) => parts.slice(0, index + 1).join("/"))
+}
+
+/** Mac and Windows disks usually treat names that differ only in case as the same file. */
+function diskName(file: string): string {
+  return process.platform === "linux" ? file : file.normalize("NFC").toLowerCase()
 }
 
 function projectKey(root: string): string {
