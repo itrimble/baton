@@ -146,6 +146,9 @@ export function BatonDrawer(props: {
                     </box>
                   )}
                 </Show>
+                <Show when={props.baton.state.pairRun?.note}>
+                  {(note) => <text fg={theme.text.base}>{note()}</text>}
+                </Show>
                 <Show
                   when={props.baton.state.tasks.length > 0}
                   fallback={

@@ -1,11 +1,10 @@
 import { createMemo, createSignal, onMount } from "solid-js"
 import * as fuzzysort from "fuzzysort"
-import type { BatonContext } from "../context/baton"
+import type { BatonContext, MachineRole } from "../context/baton"
 import { useDialog } from "../ui/dialog"
 import { DialogPrompt } from "../ui/dialog-prompt"
 import { DialogSelect, type DialogSelectOption } from "../ui/dialog-select"
 import { useToast } from "../ui/toast"
-import type { HandoffRole } from "../baton/handoff"
 import { NF } from "../baton/icons"
 import type { BatonMachine } from "../baton/machines"
 
@@ -41,7 +40,7 @@ function DialogMachineModels(props: {
   baton: BatonContext
   machine: BatonMachine
   models: readonly string[]
-  role: HandoffRole
+  role: MachineRole
 }) {
   const dialog = useDialog()
   onMount(() => dialog.setSize("xlarge"))
@@ -53,7 +52,7 @@ function DialogMachineModels(props: {
       title: `• ${NF.coder} ${modelId}`,
       description: `${props.machine.name} (${props.machine.providerID ?? props.machine.address})`,
       category: idx === 0 ? "Recommended on Host" : `Models on ${props.machine.name}`,
-      footer: idx === 0 ? "default" : props.machine.providerID ?? "remote",
+      footer: idx === 0 ? "default" : (props.machine.providerID ?? "remote"),
       onSelect: () => {
         dialog.clear()
         void props.baton.switchMachine(props.machine, { role: props.role, modelID: modelId })
@@ -89,10 +88,10 @@ function DialogMachineModels(props: {
   )
 }
 
-export function DialogBatonMachines(props: { baton: BatonContext; role?: HandoffRole }) {
+export function DialogBatonMachines(props: { baton: BatonContext; role?: MachineRole }) {
   const dialog = useDialog()
   const toast = useToast()
-  const [role, setRole] = createSignal<HandoffRole>(props.role ?? "coder")
+  const [role, setRole] = createSignal<MachineRole>(props.role ?? "coder")
   const [query, setQuery] = createSignal("")
 
   onMount(() => {
@@ -106,9 +105,7 @@ export function DialogBatonMachines(props: { baton: BatonContext; role?: Handoff
       !isCluster && machine.online && machine.endpoints.length === 0
         ? await props.baton.probeMachine(machine)
         : machine.endpoints
-    const discoveredModels = [
-      ...new Set([...machine.models, ...probed.flatMap((ep) => ep.models)]),
-    ]
+    const discoveredModels = [...new Set([...machine.models, ...probed.flatMap((ep) => ep.models)])]
     if (discoveredModels.length > 1) {
       dialog.replace(() => (
         <DialogMachineModels
@@ -151,7 +148,7 @@ export function DialogBatonMachines(props: { baton: BatonContext; role?: Handoff
   const title = () => {
     const tsBadge = props.baton.tailscaleAvailable() ? "Tailscale" : "No Tailscale CLI"
     const scanBadge = props.baton.machinesScanning() ? "scanning…" : `${props.baton.machines().length} hosts`
-    return `Switch Machine (${role() === "coder" ? "Local Coder" : "Orchestrator"}) · ${tsBadge} · ${scanBadge}`
+    return `Switch Machine (${role() === "coder" ? "Local Coder" : role() === "second" ? "Second Coder" : "Orchestrator"}) · ${tsBadge} · ${scanBadge}`
   }
 
   return (
@@ -160,7 +157,7 @@ export function DialogBatonMachines(props: { baton: BatonContext; role?: Handoff
       titlePlaceholder={title()}
       title={title()}
       options={options()}
-      current={props.baton.activeMachine()?.id}
+      current={role() === "second" ? undefined : props.baton.activeMachine()?.id}
       flat
       skipFilter
       onFilter={setQuery}

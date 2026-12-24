@@ -1,3 +1,4 @@
+import type { BatonPair, BatonPairRun, LaneID } from "./pair"
 import type { BatonProject } from "./project"
 import { createRunTiming, type BatonRunTiming } from "./timing"
 
@@ -13,6 +14,8 @@ export type BatonTask = {
   title: string
   status: BatonTaskStatus
   notes?: string
+  /** Which of two coders does it, when they share the work. */
+  coder?: LaneID
 }
 
 export type BatonTestStatus = {
@@ -86,6 +89,10 @@ export type BatonSharedState = {
   project: BatonProject | undefined
   /** Shown while Baton waits out an outage, such as "Trying again in 2m". */
   waiting: string | undefined
+  /** Set to use a second coder. */
+  pair: BatonPair | undefined
+  /** The two coders' work on the current or last job. */
+  pairRun: BatonPairRun | undefined
   error?: string
 }
 
@@ -113,5 +120,7 @@ export function createInitialBatonState(): BatonSharedState {
     saveNote: undefined,
     project: undefined,
     waiting: undefined,
+    pair: undefined,
+    pairRun: undefined,
   }
 }
