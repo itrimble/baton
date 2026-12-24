@@ -5,7 +5,7 @@ import { expect, test } from "bun:test"
 import { BatonPipeline, computePipelineCompactLayout } from "../../src/component/baton-pipeline"
 import { ConfigProvider } from "../../src/config"
 import { ThemeProvider } from "../../src/context/theme"
-import { CollapsedPaneControl } from "../../src/routes/baton/feeds"
+import { CliMessageFeed, CollapsedPaneControl } from "../../src/routes/baton/feeds"
 import { emptyThemeSource, tmpdir } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
@@ -178,5 +178,38 @@ test("CollapsedPaneControl renders crisp vertical rail in wide mode and horizont
     expect(frame).toContain("[Alt+1]")
   } finally {
     narrowBar.renderer.destroy()
+  }
+})
+
+test("CliMessageFeed names the CLI that is running and how long it has been waiting", async () => {
+  await using temporary = await tmpdir()
+  const accent = RGBA.fromHex("#7c3aed")
+
+  const feed = await testRender(
+    () => (
+      <TestTuiContexts directory={temporary.path} paths={{ home: temporary.path, state: temporary.path }}>
+        <ConfigProvider config={createTuiResolvedConfig({ animations: false })}>
+          <ThemeProvider mode="dark" source={emptyThemeSource}>
+            <CliMessageFeed
+              messages={[{ id: "a1", role: "assistant", text: "", streaming: true, timestamp: 1_000 }]}
+              harnessName="Gemini CLI"
+              nowMs={() => 76_000}
+              emptyTitle="Empty"
+              emptyHint="Hint"
+              accentColor={() => accent}
+              orchestratorAccent={() => accent}
+            />
+          </ThemeProvider>
+        </ConfigProvider>
+      </TestTuiContexts>
+    ),
+    { width: 60, height: 6, kittyKeyboard: true },
+  )
+
+  try {
+    await feed.renderOnce()
+    expect(feed.captureCharFrame()).toContain("Running Gemini CLI… 1m15s")
+  } finally {
+    feed.renderer.destroy()
   }
 })

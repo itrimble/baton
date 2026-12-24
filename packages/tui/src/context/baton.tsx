@@ -46,6 +46,7 @@ import {
   type BatonLiveStats,
   type BatonRequestRecord,
 } from "../baton/telemetry"
+import { advanceRunTiming, phaseWallTimes, type BatonRunTiming } from "../baton/timing"
 import {
   createInitialBatonState,
   type BatonCliMessage,
@@ -79,6 +80,7 @@ type PersistedBatonRun = {
   phase: BatonPhase
   orchestratorSessionID?: string | null
   coderSessionID?: string | null
+  timing?: BatonRunTiming["totals"]
   updatedAt: number
 }
 
@@ -207,6 +209,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       goal: savedRun?.goal ?? initial.goal,
       phase: restoredPhase ?? initial.phase,
       round: savedRun?.round ?? initial.round,
+      timing: savedRun?.timing ? { totals: { ...savedRun.timing } } : initial.timing,
       tasks: savedRun?.tasks?.map((t) => ({ ...t })) ?? initial.tasks,
       orchestratorSessionID: savedRun?.orchestratorSessionID ?? initial.orchestratorSessionID,
       coderSessionID: savedRun?.coderSessionID ?? initial.coderSessionID,
@@ -228,6 +231,12 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
 
     const availableModels = createMemo(() => data.location.model.list(location.ref) ?? [])
 
+    // Before the save below, so each saved phase change carries the time up to it.
+    createEffect(() => {
+      const phase = state.phase
+      untrack(() => setState("timing", advanceRunTiming(state.timing, phase, Date.now())))
+    })
+
     createEffect(() => {
       const goal = state.goal
       const phase = state.phase
@@ -235,6 +244,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       const tasks = state.tasks.map((t) => ({ ...t }))
       const orchestratorSessionID = state.orchestratorSessionID
       const coderSessionID = state.coderSessionID
+      const timing = phaseWallTimes(state.timing, Date.now())
       const directory = workingDirectory()
       if (!goal && tasks.length === 0 && !orchestratorSessionID && !coderSessionID) return
       void updatePersisted((draft) => {
@@ -246,6 +256,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
           phase,
           orchestratorSessionID,
           coderSessionID,
+          timing,
           updatedAt: Date.now(),
         }
       }).catch(() => {})

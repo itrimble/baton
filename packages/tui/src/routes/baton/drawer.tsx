@@ -16,6 +16,7 @@ import {
   formatTtft,
   renderMeterBar,
 } from "../../baton/telemetry"
+import { formatRunTiming } from "../../baton/timing"
 import { taskMarker } from "./feeds"
 
 export type DrawerTab = "tasks" | "diff" | "tests" | "stats"
@@ -24,6 +25,7 @@ export function BatonDrawer(props: {
   baton: BatonContext
   drawerOpen: () => boolean
   drawerTab: () => DrawerTab
+  nowMs: () => number
   drawerFullHeight: () => boolean
   terminalHeight: () => number
   scrollAcceleration: () => ReturnType<typeof getScrollAcceleration>
@@ -218,6 +220,7 @@ export function BatonDrawer(props: {
                     <text fg={theme.text.action.primary.base}>[Ctrl+G Full Stats]</text>
                   </box>
                 </box>
+                <text fg={theme.text.base}>{`${NF.clock} ${formatRunTiming(props.baton.state.timing, props.nowMs())}`}</text>
                 <text fg={theme.text.muted}>
                   {`Orch ${formatTps(props.baton.stats.orchestrator.evalTps)}t/s ${renderSparkline(props.baton.stats.orchestrator.tpsHistory, 8)} (ttft ${formatTtft(props.baton.stats.orchestrator.ttftMs)}) · Coder ${formatTps(props.baton.stats.coder.evalTps)}t/s ${renderSparkline(props.baton.stats.coder.tpsHistory, 8)} (ttft ${formatTtft(props.baton.stats.coder.ttftMs)}${
                     props.baton.stats.coder.cacheHitPct !== undefined

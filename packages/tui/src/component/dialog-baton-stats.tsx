@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, onMount } from "solid-js"
+import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
 import { Keymap } from "../context/keymap"
 import { useTheme } from "../context/theme"
@@ -22,6 +22,7 @@ import {
   type LabModelRecipe,
   type LabModelStatus,
 } from "../baton/telemetry"
+import { formatRunTiming } from "../baton/timing"
 
 type GroupedModel = {
   id: string
@@ -113,6 +114,9 @@ export function DialogBatonStats(props: { baton: BatonContext }) {
   const dimensions = useTerminalDimensions()
   const [showAllModels, setShowAllModels] = createSignal(false)
   onMount(() => dialog.setSize("xlarge"))
+  const [nowMs, setNowMs] = createSignal(Date.now())
+  const clock = setInterval(() => setNowMs(Date.now()), 1000)
+  onCleanup(() => clearInterval(clock))
 
   Keymap.createLayer(() => ({
     mode: "modal",
@@ -362,6 +366,7 @@ export function DialogBatonStats(props: { baton: BatonContext }) {
                 baton.stats.coder.cacheHitPct !== undefined ? `${baton.stats.coder.cacheHitPct}%` : "--"
               } (${formatTokensCompact(baton.stats.coder.cacheReadTokens)} read) · prompt ${formatTokensCompact(baton.stats.coder.promptTokens)}`}
             </text>
+            <text fg={theme.text.base}>{`  Last handoff: ${formatRunTiming(baton.state.timing, nowMs())}`}</text>
             <text fg={theme.text.muted}>
               {`  Totals: ${baton.stats.sessionTotals.turns} steps · in ${formatTokensCompact(baton.stats.sessionTotals.inputTokens)} · cache ${formatTokensCompact(baton.stats.sessionTotals.cacheReadTokens)}${
                 overallCachePct() !== undefined ? ` (${overallCachePct()}% hit)` : ""

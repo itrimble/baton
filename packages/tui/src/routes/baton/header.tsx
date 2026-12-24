@@ -4,6 +4,7 @@ import type { BatonContext } from "../../context/baton"
 import { useTheme } from "../../context/theme"
 import { SplitBorder } from "../../ui/border"
 import { NF, RELAY_DOTS, providerIcon } from "../../baton/icons"
+import { formatWallTime, runWallTime } from "../../baton/timing"
 import { formatModel } from "./feeds"
 
 export function BatonHeader(props: {
@@ -50,6 +51,11 @@ export function BatonHeader(props: {
           <text fg={theme.text.muted} wrapMode="none" flexShrink={0}>
             {`R${props.baton.state.round}/${props.baton.state.maxRounds}`}
           </text>
+          <Show when={runWallTime(props.baton.state.timing, props.nowMs()) > 0}>
+            <text fg={theme.text.muted} wrapMode="none" flexShrink={0}>
+              {`${NF.clock} ${formatWallTime(runWallTime(props.baton.state.timing, props.nowMs()))}`}
+            </text>
+          </Show>
           <Show when={!props.compactHeader()}>
             <text
               fg={props.baton.transition.until > props.nowMs() ? theme.text.feedback.warning.base : theme.text.faint}

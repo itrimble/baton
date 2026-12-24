@@ -1307,6 +1307,8 @@ export function BatonWorkspace() {
                 fallback={
                   <CliMessageFeed
                     messages={baton.state.orchestratorCliMessages}
+                    harnessName={cliHarnessDisplayName(baton.state.orchestratorModel)}
+                    nowMs={nowMs}
                     emptyTitle={`Architect & Reviewer (${cliHarnessDisplayName(baton.state.orchestratorModel)})`}
                     emptyHint="Type a task below to start a Baton handoff, or press Ctrl+O / Ctrl+U to change subscription."
                     accentColor={orchestratorAccent}
@@ -1400,6 +1402,8 @@ export function BatonWorkspace() {
                 fallback={
                   <CliMessageFeed
                     messages={baton.state.coderCliMessages}
+                    harnessName={cliHarnessDisplayName(baton.state.coderModel)}
+                    nowMs={nowMs}
                     emptyTitle={`Local Coder (${cliHarnessDisplayName(baton.state.coderModel)})`}
                     emptyHint="Applies plans directly in the workspace via your CLI subscription. Press Ctrl+K / Ctrl+U to switch."
                     accentColor={coderAccent}
@@ -1435,6 +1439,7 @@ export function BatonWorkspace() {
         baton={baton}
         drawerOpen={drawerOpen}
         drawerTab={drawerTab}
+        nowMs={nowMs}
         drawerFullHeight={() => paneLayout().drawerFullHeight}
         terminalHeight={() => dimensions().height}
         scrollAcceleration={scrollAcceleration}
