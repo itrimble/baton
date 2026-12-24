@@ -16,15 +16,15 @@ const CATEGORIES: readonly BatonSlashCategory[] = [
 const HOTKEYS: readonly { key: string; label: string }[] = [
   { key: "Ctrl+O", label: "Pick Cloud Orchestrator model" },
   { key: "Ctrl+K", label: "Pick Local Coder model" },
-  { key: "Ctrl+M", label: "Switch remote / Tailscale / local machine" },
+  { key: "Ctrl+L", label: "Switch remote / Tailscale / local machine" },
   { key: "Ctrl+U", label: "Open Subscriptions & signed-in CLIs" },
   { key: "Ctrl+G", label: "Open Live Telemetry & cluster stats" },
-  { key: "Ctrl+I", label: "Import global skills, plugins & settings" },
   { key: "Ctrl+D", label: "Toggle shared state drawer" },
   { key: "Ctrl+R / Ctrl+T", label: "Run Orchestrator review / Run tests" },
   { key: "Ctrl+Y", label: "Copy latest message or diff to clipboard" },
   { key: "Tab", label: "Cycle input mode (or complete /cmd)" },
   { key: "Alt+1 / Alt+2", label: "Collapse or expand Orchestrator / Coder pane" },
+  { key: "Right arrow", label: "Use the suggested next prompt" },
   { key: "Up / Down", label: "Browse persistent prompt history" },
   { key: "PgUp / Shift+↑↓", label: "Scroll active pane up / down" },
 ]
