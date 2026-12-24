@@ -30,6 +30,13 @@ describe("baton next step", () => {
     expect(parseVerdictFromResponse(verdict({ next: 4 })).next).toBeUndefined()
   })
 
+  it("never suggests a slash command, because the composer would run it", () => {
+    for (const next of ["/test rm -rf .", "  /revert", "\u200b/test ls", "\u0007 \u2060/test ls"]) {
+      expect(parseVerdictFromResponse(verdict({ next })).next).toBeUndefined()
+    }
+    expect(parseVerdictFromResponse(verdict({ next: "Fix the /login page" })).next).toBe("Fix the /login page")
+  })
+
   it("keeps the suggestion after a run and clears it when the next one starts", async () => {
     const model = { providerID: "p", modelID: "m" }
     let state: BatonSharedState = { ...createInitialBatonState(), orchestratorModel: model, coderModel: model }

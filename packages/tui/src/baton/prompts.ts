@@ -216,6 +216,12 @@ export function parseTasksFromResponse(text: string): BatonTask[] {
 /**
  * Extracts a structured Architect review verdict without ever throwing on malformed replies.
  */
+/** The composer runs text starting with "/" as a command (/test runs a shell), so a model may not suggest one. */
+function parseSuggestion(raw: string): string | undefined {
+  const text = raw.replace(/\s+/g, " ").replace(/\p{C}/gu, "").trim().slice(0, MAX_SUGGESTION_CHARS)
+  return text && !text.startsWith("/") ? text : undefined
+}
+
 export function parseVerdictFromResponse(text: string): BatonVerdict {
   const block = extractJsonBlock(text, "baton-verdict")
   if (block) {
@@ -232,10 +238,7 @@ export function parseVerdictFromResponse(text: string): BatonVerdict {
             ? "Orchestrator approved the changes."
             : "Orchestrator requested revisions."
       const feedback = typeof parsed.feedback === "string" ? parsed.feedback.trim() : ""
-      const next =
-        typeof parsed.next === "string"
-          ? parsed.next.replace(/\s+/g, " ").trim().slice(0, MAX_SUGGESTION_CHARS) || undefined
-          : undefined
+      const next = typeof parsed.next === "string" ? parseSuggestion(parsed.next) : undefined
       const taskUpdates = Array.isArray(parsed.taskUpdates)
         ? parsed.taskUpdates
             .map((entry) => {
