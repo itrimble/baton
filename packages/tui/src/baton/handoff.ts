@@ -2,14 +2,19 @@ import {
   buildArchitectPlanPrompt,
   buildArchitectReviewPrompt,
   buildCoderEditorPrompt,
+  buildProjectAuditPrompt,
+  parseAudit,
+  parseMilestones,
   parseTasksFromResponse,
   parseVerdictFromResponse,
 } from "./prompts"
+import type { BatonMilestone, BatonProject, HandoffOutcome, ProjectAudit } from "./project"
 import type {
   BatonDiffStats,
   BatonSharedState,
   BatonTask,
   BatonTestStatus,
+  BatonVerdict,
   ModelSelection,
 } from "./types"
 
@@ -35,6 +40,18 @@ export interface HandoffStateSink {
   update(patch: Partial<BatonSharedState>): void
 }
 
+export type HandoffOptions = {
+  /** Let the planner answer with milestones when the goal is a whole project. */
+  offerMilestones?: boolean
+  /** Set for one milestone of a project, which carries on afterwards. */
+  milestone?: { feedback?: string; maxRounds: number; onRound: () => void }
+  signal?: AbortSignal
+  /** Wraps each question to a model, so a project can wait out an outage. */
+  retry?: <T>(work: () => Promise<T>) => Promise<T>
+}
+
+export type HandoffResult = HandoffOutcome | { kind: "project"; milestones: BatonMilestone[] }
+
 function applyTaskUpdates(
   tasks: readonly BatonTask[],
   updates?: ReadonlyArray<{ id: string; status: BatonTask["status"] }>,
@@ -59,7 +76,9 @@ function markNextTaskInProgress(tasks: readonly BatonTask[]): BatonTask[] {
 }
 
 function markActiveTasksDone(tasks: readonly BatonTask[]): BatonTask[] {
-  return tasks.map((task) => (task.status === "in_progress" || task.status === "pending" ? { ...task, status: "done" } : task))
+  return tasks.map((task) =>
+    task.status === "in_progress" || task.status === "pending" ? { ...task, status: "done" } : task,
+  )
 }
 
 export class BatonHandoffController {
@@ -119,9 +138,7 @@ export class BatonHandoffController {
       throw new Error(`No ${role === "orchestrator" ? "Cloud Orchestrator" : "Local Coder"} model selected.`)
     }
     const sessionID = await this.driver.ensureSession(role, model)
-    this.sink.update(
-      role === "orchestrator" ? { orchestratorSessionID: sessionID } : { coderSessionID: sessionID },
-    )
+    this.sink.update(role === "orchestrator" ? { orchestratorSessionID: sessionID } : { coderSessionID: sessionID })
     const controller = new AbortController()
     this.activeAbort = controller
     try {
@@ -206,9 +223,63 @@ export class BatonHandoffController {
     }
   }
 
-  async runHandoff(goal: string): Promise<void> {
+  /** The last look at a finished project. Undefined when the reply couldn't be read, even after asking again. */
+  async auditProject(
+    project: BatonProject,
+    options: Pick<HandoffOptions, "retry"> & { signal: AbortSignal },
+  ): Promise<ProjectAudit | undefined> {
+    const model = this.sink.get().orchestratorModel
+    if (!model) throw new Error("Select a Cloud Orchestrator model first (/orchestrator).")
+    const controller = this.start(options.signal)
+    try {
+      const command = this.sink.get().testStatus.command.trim()
+      if (command) {
+        this.sink.update({
+          phase: "testing",
+          testStatus: { ...this.sink.get().testStatus, status: "running", command },
+        })
+        this.sink.update({ testStatus: await this.driver.runTests(command, controller.signal) })
+      }
+      this.sink.update({ phase: "reviewing" })
+      const text = buildProjectAuditPrompt(project, this.sink.get().testStatus)
+      const ask = async () => {
+        if (controller.signal.aborted) return undefined
+        return parseAudit(await this.ask("orchestrator", model, text, controller.signal, options.retry))
+      }
+      return (await ask()) ?? (await ask())
+    } catch (error) {
+      if (controller.signal.aborted) return undefined
+      throw error
+    } finally {
+      if (this.activeAbort === controller) this.activeAbort = null
+    }
+  }
+
+  private start(signal?: AbortSignal): AbortController {
+    const controller = new AbortController()
+    if (signal?.aborted) controller.abort()
+    signal?.addEventListener("abort", () => controller.abort(), { once: true })
+    this.activeAbort = controller
+    return controller
+  }
+
+  private ask(
+    role: HandoffRole,
+    model: ModelSelection,
+    text: string,
+    signal: AbortSignal,
+    retry: HandoffOptions["retry"] = (work) => work(),
+  ): Promise<string> {
+    return retry(async () => {
+      const sessionID = await this.driver.ensureSession(role, model)
+      this.sink.update(role === "orchestrator" ? { orchestratorSessionID: sessionID } : { coderSessionID: sessionID })
+      return this.driver.promptAndWait({ role, sessionID, model, text, signal })
+    })
+  }
+
+  async runHandoff(goal: string, options: HandoffOptions = {}): Promise<HandoffResult> {
     const trimmedGoal = goal.trim()
-    if (!trimmedGoal) return
+    if (!trimmedGoal) return { kind: "aborted" }
     if (this.activeAbort) {
       throw new Error("A Baton handoff is already running.")
     }
@@ -221,8 +292,8 @@ export class BatonHandoffController {
       throw new Error("Select a Local Coder model first (/coder).")
     }
 
-    const controller = new AbortController()
-    this.activeAbort = controller
+    const controller = this.start(options.signal)
+    const { milestone, retry } = options
 
     try {
       this.sink.update({
@@ -236,23 +307,25 @@ export class BatonHandoffController {
       })
 
       await this.refreshDiff()
-      if (controller.signal.aborted) return
-
-      const orchestratorSessionID = await this.driver.ensureSession("orchestrator", initial.orchestratorModel)
-      const coderSessionID = await this.driver.ensureSession("coder", initial.coderModel)
-      this.sink.update({ orchestratorSessionID, coderSessionID })
+      if (controller.signal.aborted) return { kind: "aborted" }
 
       const repoContext = await this.driver.describeRepo()
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted) return { kind: "aborted" }
 
-      const architectPlan = await this.driver.promptAndWait({
-        role: "orchestrator",
-        sessionID: orchestratorSessionID,
-        model: initial.orchestratorModel,
-        text: buildArchitectPlanPrompt(trimmedGoal, repoContext),
-        signal: controller.signal,
-      })
-      if (controller.signal.aborted) return
+      const architectPlan = await this.ask(
+        "orchestrator",
+        initial.orchestratorModel,
+        buildArchitectPlanPrompt(trimmedGoal, repoContext, {
+          offerMilestones: options.offerMilestones,
+          lastFeedback: milestone?.feedback,
+        }),
+        controller.signal,
+        retry,
+      )
+      if (controller.signal.aborted) return { kind: "aborted" }
+
+      const milestones = options.offerMilestones ? parseMilestones(architectPlan) : undefined
+      if (milestones) return { kind: "project", milestones }
 
       const parsedTasks = parseTasksFromResponse(architectPlan)
       const tasks: BatonTask[] =
@@ -260,10 +333,10 @@ export class BatonHandoffController {
       this.sink.update({ tasks })
 
       let feedback: string | undefined
-      const maxRounds = Math.max(1, initial.maxRounds || 3)
+      const maxRounds = Math.max(1, Math.min(initial.maxRounds || 3, milestone?.maxRounds ?? Infinity))
 
       for (let round = 1; round <= maxRounds; round += 1) {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted) return { kind: "aborted" }
 
         const stateBeforeCode = this.sink.get()
         const activeTasks = markNextTaskInProgress(stateBeforeCode.tasks)
@@ -272,28 +345,16 @@ export class BatonHandoffController {
           phase: "coding",
           tasks: activeTasks,
         })
+        milestone?.onRound()
 
         // Read the coder again each round, so switching machine or model mid-run applies from the next round.
         const coderModel = this.sink.get().coderModel ?? initial.coderModel
-        const roundSessionID = await this.driver.ensureSession("coder", coderModel)
-        this.sink.update({ coderSessionID: roundSessionID })
-        const coderPrompt = buildCoderEditorPrompt(
-          trimmedGoal,
-          architectPlan,
-          this.sink.get(),
-          feedback,
-        )
-        await this.driver.promptAndWait({
-          role: "coder",
-          sessionID: roundSessionID,
-          model: coderModel,
-          text: coderPrompt,
-          signal: controller.signal,
-        })
-        if (controller.signal.aborted) return
+        const coderPrompt = buildCoderEditorPrompt(trimmedGoal, architectPlan, this.sink.get(), feedback)
+        await this.ask("coder", coderModel, coderPrompt, controller.signal, retry)
+        if (controller.signal.aborted) return { kind: "aborted" }
 
         await this.refreshDiff()
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted) return { kind: "aborted" }
 
         const testCommand = this.sink.get().testStatus.command.trim()
         if (testCommand) {
@@ -305,21 +366,30 @@ export class BatonHandoffController {
           this.sink.update({ testStatus: testResult })
           // Tests can write files too, such as screenshots, and the reviewer should see those.
           await this.refreshDiff()
-          if (controller.signal.aborted) return
+          if (controller.signal.aborted) return { kind: "aborted" }
         }
 
         this.sink.update({ phase: "reviewing" })
         const stateBeforeReview = this.sink.get()
-        const reviewReply = await this.driver.promptAndWait({
-          role: "orchestrator",
-          sessionID: orchestratorSessionID,
-          model: initial.orchestratorModel,
-          text: buildArchitectReviewPrompt(trimmedGoal, stateBeforeReview),
-          signal: controller.signal,
-        })
-        if (controller.signal.aborted) return
+        const reviewReply = await this.ask(
+          "orchestrator",
+          initial.orchestratorModel,
+          buildArchitectReviewPrompt(trimmedGoal, stateBeforeReview),
+          controller.signal,
+          retry,
+        )
+        if (controller.signal.aborted) return { kind: "aborted" }
 
-        const verdict = parseVerdictFromResponse(reviewReply)
+        const reply = parseVerdictFromResponse(reviewReply)
+        // The next milestone builds on this one, so a failing check outranks an approval.
+        const verdict: BatonVerdict =
+          milestone && reply.decision === "approve" && stateBeforeReview.testStatus.status === "failed"
+            ? {
+                ...reply,
+                decision: "revise",
+                feedback: `The check \`${stateBeforeReview.testStatus.command}\` still fails. Fix that first.`,
+              }
+            : reply
         const updatedTasks =
           verdict.decision === "approve"
             ? markActiveTasksDone(applyTaskUpdates(stateBeforeReview.tasks, verdict.taskUpdates))
@@ -341,15 +411,16 @@ export class BatonHandoffController {
         })
 
         if (verdict.decision === "approve") {
-          this.sink.update({ phase: "done" })
-          return
-        }
-        if (verdict.decision === "stop" || round >= maxRounds) {
-          this.sink.update({ phase: "awaiting_user" })
-          return
+          if (!milestone) this.sink.update({ phase: "done" })
+          return { kind: "approved", summary: verdict.summary }
         }
         feedback = verdict.feedback || verdict.summary
+        if (verdict.decision === "stop" || round >= maxRounds) {
+          if (!milestone) this.sink.update({ phase: "awaiting_user" })
+          return { kind: verdict.decision === "stop" ? "stopped" : "rejected", feedback }
+        }
       }
+      return { kind: "aborted" }
     } catch (error) {
       if (!controller.signal.aborted) {
         this.sink.update({

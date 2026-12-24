@@ -1,4 +1,5 @@
 import { tidyFeedback } from "./feedback"
+import { MAX_MILESTONES, type BatonMilestone, type BatonProject, type ProjectAudit } from "./project"
 import { fitReviewDiff } from "./review-diff"
 import type { BatonSharedState, BatonTask, BatonTaskStatus, BatonVerdict, BatonVerdictDecision } from "./types"
 
@@ -34,7 +35,11 @@ function formatTaskList(tasks: readonly BatonTask[]): string {
  * Aider-inspired Architect prompt: the Cloud Orchestrator inspects context read-only,
  * describes the architectural plan, and emits a structured <baton-tasks> block.
  */
-export function buildArchitectPlanPrompt(goal: string, repoContext: string): string {
+export function buildArchitectPlanPrompt(
+  goal: string,
+  repoContext: string,
+  options: { offerMilestones?: boolean; lastFeedback?: string } = {},
+): string {
   return [
     "You are the **Cloud Orchestrator (Architect)** in Baton's Architect/Editor workflow.",
     "Do NOT edit, write, or create any files directly. Your job is to design the solution in plain language for the Local Coder (Editor) to implement.",
@@ -45,6 +50,25 @@ export function buildArchitectPlanPrompt(goal: string, repoContext: string): str
     "### Repository Context",
     repoContext.trim() || "(current working tree)",
     "",
+    ...(options.lastFeedback?.trim()
+      ? [
+          "### Last Try",
+          "The previous plan for this goal ran out of review rounds. Its edits are still in the working tree. Find out why it failed and plan a different way through. The last review said:",
+          options.lastFeedback.trim(),
+          "",
+        ]
+      : []),
+    ...(options.offerMilestones
+      ? [
+          "### One Job or a Whole Project",
+          "If the goal asks for a whole project that needs several separate milestones, such as building everything in a brief, do not plan the work yet. Reply with only this block, in build order, using the brief's own milestones if it has them. Read the project first and mark milestones that are already finished as `done`:",
+          "```baton-milestones",
+          '[{"id":"M1","title":"Movement and collision","details":"What must work when it is finished","status":"done"},{"id":"M2","title":"Doors and pickups","details":"What must work when it is finished","status":"pending"}]',
+          "```",
+          "Anything smaller is one job, including a goal that names a single milestone. For one job, ignore this section and follow the instructions below.",
+          "",
+        ]
+      : []),
     "### Instructions",
     "1. Briefly inspect only what you need (read-only) to understand the relevant files, constraints, and edge cases.",
     "2. Write a concise, unambiguous implementation plan describing exact files to change, intended behavior, boundary cases, and checks to preserve.",
@@ -146,6 +170,85 @@ export function buildArchitectReviewPrompt(
     "`feedback` is for `revise`: a numbered list, one fix per line separated by \\n, with file names and code in backticks. Leave it empty when you approve.",
     "`next` is the single most useful next step for this project, written as a plain-language instruction under 200 characters. Do not repeat finished work.",
   ].join("\n")
+}
+
+/** The final check: is everything the project asked for there? The tree is clean by now, so there is no diff to read. */
+export function buildProjectAuditPrompt(
+  project: BatonProject,
+  testStatus: Pick<BatonSharedState, "testStatus">["testStatus"],
+): string {
+  return [
+    "You are the **Cloud Orchestrator (Reviewer)**. Every milestone of this project is built and saved. Check the finished project against what was asked for.",
+    "Do NOT edit files. Read the brief and the code yourself; the milestone list alone proves nothing.",
+    "",
+    "### What Was Asked For",
+    project.goal.trim(),
+    "",
+    "### Milestones Built",
+    ...project.milestones.map((milestone) => `- ${milestone.id} ${milestone.title}`),
+    "",
+    `### Test Status: ${testStatus.command ? `${testStatus.status.toUpperCase()} (\`${testStatus.command}\`)` : "NOT CONFIGURED"}`,
+    ...(testStatus.output.trim()
+      ? ["```", truncateBlock(testStatus.output, MAX_TEST_OUTPUT_CHARS, "test output"), "```"]
+      : []),
+    "",
+    "### Instructions",
+    "List only things that were asked for and are missing or broken, or a failing check. Do not add ideas of your own. End your reply with a fenced `<baton-audit>` JSON block, with an empty list when nothing is missing:",
+    "```baton-audit",
+    '{"missing":[{"title":"Short name of the missing work","details":"What must work when it is finished"}]}',
+    "```",
+  ].join("\n")
+}
+
+const MAX_TITLE_CHARS = 120
+const MAX_DETAIL_CHARS = 1_000
+
+/** Two or more milestones, or undefined when the reply plans a single job. */
+export function parseMilestones(text: string): BatonMilestone[] | undefined {
+  const list = parseJsonBlock(text, "baton-milestones")
+  if (!Array.isArray(list)) return undefined
+  const milestones = list.slice(0, MAX_MILESTONES).flatMap((item, index): BatonMilestone[] => {
+    const work = parseWork(item)
+    if (!work) return []
+    const record = item as Record<string, unknown>
+    const id = typeof record.id === "string" ? cleanLine(record.id, 12) : ""
+    return [{ id: id || `M${index + 1}`, ...work, status: record.status === "done" ? "done" : "pending" }]
+  })
+  if (milestones.length < 2) return undefined
+  // Progress is tracked by id, so a repeated one is numbered again.
+  const unique = new Set(milestones.map((milestone) => milestone.id)).size === milestones.length
+  return unique ? milestones : milestones.map((milestone, index) => ({ ...milestone, id: `M${index + 1}` }))
+}
+
+export function parseAudit(text: string): ProjectAudit | undefined {
+  const block = parseJsonBlock(text, "baton-audit")
+  if (!block || typeof block !== "object" || !("missing" in block) || !Array.isArray(block.missing)) return undefined
+  const missing = block.missing.flatMap((item) => parseWork(item) ?? [])
+  // An entry that can't be read must not turn into "nothing is missing".
+  return block.missing.length > 0 && missing.length === 0 ? undefined : { missing }
+}
+
+function parseWork(item: unknown): Pick<BatonMilestone, "title" | "details"> | undefined {
+  if (!item || typeof item !== "object") return undefined
+  const { title, details } = item as Record<string, unknown>
+  const name = typeof title === "string" ? cleanLine(title, MAX_TITLE_CHARS) : ""
+  if (!name) return undefined
+  const more = typeof details === "string" ? details.trim().slice(0, MAX_DETAIL_CHARS) : ""
+  return more ? { title: name, details: more } : { title: name }
+}
+
+function cleanLine(raw: string, max: number): string {
+  return raw.replace(/\s+/g, " ").replace(/\p{C}/gu, "").trim().slice(0, max)
+}
+
+function parseJsonBlock(text: string, tagName: string): unknown {
+  const block = extractJsonBlock(text, tagName)
+  if (!block) return undefined
+  try {
+    return JSON.parse(block)
+  } catch {
+    return undefined
+  }
 }
 
 const VALID_TASK_STATUSES = new Set<BatonTaskStatus>(["pending", "in_progress", "done", "failed"])
@@ -266,7 +369,8 @@ export function parseVerdictFromResponse(text: string): BatonVerdict {
   const trimmed = text.trim()
   const lower = trimmed.toLowerCase()
   const decision: BatonVerdictDecision =
-    /\b(approve|approved|lgtm|looks good)\b/.test(lower) && !/\b(revise|reject|fail|fix|issue|bug|not approved)\b/.test(lower)
+    /\b(approve|approved|lgtm|looks good)\b/.test(lower) &&
+    !/\b(revise|reject|fail|fix|issue|bug|not approved)\b/.test(lower)
       ? "approve"
       : /\bstop\b/.test(lower) && /\bblocker\b/.test(lower)
         ? "stop"
@@ -279,4 +383,3 @@ export function parseVerdictFromResponse(text: string): BatonVerdict {
     feedback: decision === "approve" ? "" : trimmed.slice(0, 1200),
   }
 }
-

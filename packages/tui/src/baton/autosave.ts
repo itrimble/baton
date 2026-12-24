@@ -4,7 +4,7 @@ import { mayHoldSecrets } from "./git"
 
 /** Uncommitted files and a fingerprint of each. `MIXED` marks a file that also holds edits Baton didn't make. */
 export type FileMarks = Record<string, string>
-export type SaveResult = { commit: string; files: number; skipped: string[] } | { reason: string }
+export type SaveResult = { commit: string; files: number; skipped: string[] } | { reason: string; nothing?: true }
 
 export const MIXED = "mixed"
 const MAX_FILES = 500
@@ -57,7 +57,10 @@ export async function saveApprovedWork(
   const skipped = pending.filter(mayHoldSecrets)
   const files = pending.filter((file) => !mayHoldSecrets(file))
   if (files.length === 0)
-    return { reason: skipped.length > 0 ? `${listFiles(skipped)} may hold secrets` : "Baton changed no files" }
+    return {
+      reason: skipped.length > 0 ? `${listFiles(skipped)} may hold secrets` : "Baton changed no files",
+      nothing: true,
+    }
   if ((await git(root, ["symbolic-ref", "-q", "HEAD"])).code !== 0) return { reason: "git isn't on a branch" }
   if (await midMerge(root)) return { reason: "a merge or rebase is in progress" }
 

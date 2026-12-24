@@ -186,6 +186,16 @@ export const settings: Setting[] = [
     keywords: ["commit", "git", "autosave"],
   },
   {
+    title: "Keep going",
+    category: "Baton",
+    path: ["baton", "project_rounds"],
+    description: "Work through a whole project's milestones without asking, up to this many rounds",
+    default: 40,
+    values: [0, 20, 40, 80],
+    labels: ["off", "20 rounds", "40 rounds", "80 rounds"],
+    keywords: ["milestones", "project", "continue", "limit"],
+  },
+  {
     title: "Mode",
     category: "Tabs",
     path: ["tabs", "mode"],

@@ -197,6 +197,9 @@ export const Info = Schema.Struct({
       autosave: Schema.optional(Schema.Boolean).annotate({
         description: "Commit the files Baton changed once the work is approved (never pushes)",
       }),
+      project_rounds: Schema.optional(Schema.Literals([0, 20, 40, 80])).annotate({
+        description: "Handoff rounds a whole project may use before it pauses; 0 does one job at a time",
+      }),
     }),
   ).annotate({ description: "Baton handoff settings" }),
   tabs: Schema.optional(

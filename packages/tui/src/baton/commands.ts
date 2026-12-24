@@ -146,9 +146,16 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
     category: "Relay & Actions",
   },
   {
+    name: "continue",
+    usage: "/continue",
+    description: "Carry on with a paused project",
+    aliases: ["resume"],
+    category: "Relay & Actions",
+  },
+  {
     name: "abort",
     usage: "/abort",
-    description: "Abort the active handoff run",
+    description: "Stop the active run (a project pauses; /continue carries on)",
     aliases: ["stop"],
     category: "Relay & Actions",
   },

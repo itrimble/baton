@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import { BatonHandoffController, type HandoffDriver } from "./handoff"
-import { reviewOutcome } from "./next-step"
+import { createProject } from "./project"
+import { projectNote, projectPlace, reviewOutcome } from "./next-step"
 import { buildArchitectReviewPrompt, parseVerdictFromResponse } from "./prompts"
 import { createInitialBatonState, type BatonSharedState } from "./types"
 
@@ -67,5 +68,38 @@ describe("baton next step", () => {
     expect(state.suggestion).toBe("Add a pause menu")
     await controller.runHandoff("two")
     expect(seen).toEqual([undefined, undefined, undefined, undefined, undefined, undefined])
+  })
+})
+
+describe("project line", () => {
+  const project = createProject("g", [
+    { id: "M1", title: "a", status: "done", ms: 60_000 },
+    { id: "M2", title: "b", status: "building" },
+  ])
+  it("says where the project is and why it stopped", () => {
+    expect(projectPlace({ project })).toBe("M2 (2 of 2)")
+    expect(projectNote({ project, waiting: undefined, saveNote: undefined })).toBeUndefined()
+    expect(projectNote({ project, waiting: "Trying again in 2m.", saveNote: undefined })).toBe("Trying again in 2m.")
+    const paused = { ...project, status: "paused" as const, reason: "M2 is blocked: no key." }
+    expect(projectNote({ project: paused, waiting: undefined, saveNote: undefined })).toBe(
+      "Project paused. M2 is blocked: no key. /continue carries on.",
+    )
+  })
+  it("offers /keep alone when that is the way forward", () => {
+    const paused = { ...project, status: "paused" as const, reason: "M2 is approved. /keep saves it and carries on." }
+    expect(projectNote({ project: paused, waiting: undefined, saveNote: undefined })).toBe(
+      "Project paused. M2 is approved. /keep saves it and carries on.",
+    )
+  })
+  it("says when it is finished", () => {
+    const finished = {
+      ...project,
+      status: "finished" as const,
+      milestones: project.milestones.map((item) => ({ ...item, status: "done" as const })),
+    }
+    expect(projectPlace({ project: finished })).toBe("2 of 2 done")
+    expect(projectNote({ project: finished, waiting: undefined, saveNote: undefined })).toBe(
+      "Project finished: 2 milestones in 1m00s.",
+    )
   })
 })
