@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { computeDiffStats } from "./git"
 import { BatonHandoffController, type HandoffDriver } from "./handoff"
 import { isMcodeModel, MCODE_MODEL } from "./mcode"
+import { createProject } from "./project"
 import { parseAudit, parseMilestones, parseTasksFromResponse, parseVerdictFromResponse } from "./prompts"
 import { createInitialBatonState, type BatonSharedState } from "./types"
 
@@ -310,7 +311,7 @@ describe("whole projects", () => {
         state.current = { ...state.current, ...patch }
       },
     }
-    return { controller: new BatonHandoffController(driver, sink), prompts, state }
+    return { controller: new BatonHandoffController(driver, sink), prompts, state, driver }
   }
   const plan = block("baton-tasks", [{ id: "t1", title: "Work" }])
   const approve = block("baton-verdict", { decision: "approve", summary: "Good" })
@@ -343,6 +344,34 @@ describe("whole projects", () => {
     await run.controller.runHandoff("M1", { milestone: { feedback: "Doors stick", maxRounds: 1, onRound() {} } })
     expect(run.prompts[0]).toContain("Doors stick")
     expect(run.prompts[0]).not.toContain("baton-milestones")
+  })
+
+  test("a failing check stops a project from finishing", async () => {
+    const nothing = block("baton-audit", { missing: [] })
+    const run = setup([nothing, nothing], ["failed", "passed"])
+    const project = createProject("g", [{ id: "M1", title: "a", status: "done" }])
+    const signal = new AbortController().signal
+    const audit = await run.controller.auditProject(project, { signal })
+    expect(audit?.missing.map((item) => item.title)).toEqual(["Make the check pass"])
+    expect(await run.controller.auditProject(project, { signal })).toEqual({ missing: [] })
+  })
+
+  test("asking the reviewer again after an outage is marked as the same question", async () => {
+    const run = setup([plan])
+    const asked: (boolean | undefined)[] = []
+    const ask = run.driver.promptAndWait
+    run.driver.promptAndWait = async (input) => {
+      if (!input.text.includes("### Unified Diff")) return ask(input)
+      asked.push(input.retrying)
+      if (asked.length === 1) throw new Error("503")
+      return approve
+    }
+    const result = await run.controller.runHandoff("M1", {
+      milestone: { maxRounds: 1, onRound() {} },
+      retry: (work) => work().catch(() => work()),
+    })
+    expect(result.kind).toBe("approved")
+    expect(asked).toEqual([false, true])
   })
 
   test("stopping the project stops the handoff it is in", async () => {

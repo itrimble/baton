@@ -109,6 +109,15 @@ describe("milestones", () => {
     expect(next.log).toEqual(["build M2"])
   })
 
+  it("never saves approved work by itself when the user wants to be asked", async () => {
+    const test = harness({})
+    const paused = await test.run(createProject("g", [milestone("M1", "approved"), milestone("M2")]), {
+      askFirst: true,
+    })
+    expect(test.log).toEqual([])
+    expect(paused.reason).toBe("M1 is approved. /keep saves it and carries on.")
+  })
+
   it("stops at once when the reviewer reports a blocker", async () => {
     const test = harness({ outcomes: [{ kind: "stopped", feedback: "Needs a paid key" }] })
     const paused = await test.run(createProject("g", [milestone("M1")]))
@@ -183,6 +192,18 @@ describe("waiting out an outage", () => {
     expect(errors).toEqual(["down 1", undefined, "down 2", undefined])
     const fail = () => Promise.reject(new Error("still down"))
     await expect(withRetry(fail, { signal, onWait, waits: [1] })).rejects.toThrow("still down")
+  })
+
+  it("doesn't wait for something waiting can't fix", async () => {
+    const waits: unknown[] = []
+    const missing = () => Promise.reject(new Error("gemini CLI is not installed on this machine"))
+    const options = {
+      signal: new AbortController().signal,
+      onWait: (notice: unknown) => waits.push(notice),
+      waits: [1],
+    }
+    await expect(withRetry(missing, options)).rejects.toThrow("not installed")
+    expect(waits).toEqual([])
   })
 
   it("doesn't wait after the user stops", async () => {

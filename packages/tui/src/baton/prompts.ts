@@ -172,11 +172,13 @@ export function buildArchitectReviewPrompt(
   ].join("\n")
 }
 
-/** The final check: is everything the project asked for there? The tree is clean by now, so there is no diff to read. */
+/** The final check: is everything the project asked for there? Only files the last check wrote can still be uncommitted. */
 export function buildProjectAuditPrompt(
   project: BatonProject,
-  testStatus: Pick<BatonSharedState, "testStatus">["testStatus"],
+  state: Pick<BatonSharedState, "testStatus" | "diff">,
 ): string {
+  const { testStatus } = state
+  const uncommitted = fitReviewDiff(state.diff)
   return [
     "You are the **Cloud Orchestrator (Reviewer)**. Every milestone of this project is built and saved. Check the finished project against what was asked for.",
     "Do NOT edit files. Read the brief and the code yourself; the milestone list alone proves nothing.",
@@ -192,6 +194,18 @@ export function buildProjectAuditPrompt(
       ? ["```", truncateBlock(testStatus.output, MAX_TEST_OUTPUT_CHARS, "test output"), "```"]
       : []),
     "",
+    ...(state.diff.trim()
+      ? [
+          "### Not Committed Yet",
+          "```diff",
+          uncommitted.diff,
+          "```",
+          ...(uncommitted.cutFiles.length > 0
+            ? [`Cut short, open these files: ${uncommitted.cutFiles.join(", ")}`]
+            : []),
+          "",
+        ]
+      : []),
     "### Instructions",
     "List only things that were asked for and are missing or broken, or a failing check. Do not add ideas of your own. End your reply with a fenced `<baton-audit>` JSON block, with an empty list when nothing is missing:",
     "```baton-audit",

@@ -849,7 +849,7 @@ export const {
       },
 
       async promptAndWait(input) {
-        if (tracking.active)
+        if (tracking.active && !input.retrying)
           tracking.reviewed =
             input.role === "orchestrator" ? await markFiles(workingDirectory()).catch(() => undefined) : undefined
         const cliHarness = getCliHarnessId(input.model)
@@ -1352,9 +1352,12 @@ export const {
       try {
         await work()
       } finally {
-        const after = tracking.reviewed ?? (await markFiles(directory).catch(() => undefined))
-        await rememberUnsaved(before && after ? trackChanges(tracking.files, before, after) : {})
-        if (projectRun.abort) await rememberProject({ baseline: undefined })
+        // When Baton closes mid-project, the saved baseline has to survive so the next window can finish this step.
+        if (!(projectRun.closing && projectRun.abort)) {
+          const after = tracking.reviewed ?? (await markFiles(directory).catch(() => undefined))
+          await rememberUnsaved(before && after ? trackChanges(tracking.files, before, after) : {})
+          if (projectRun.abort) await rememberProject({ baseline: undefined })
+        }
         tracking.active = false
       }
     }
@@ -1414,21 +1417,30 @@ export const {
       return controller.isRunning() || projectRun.handoff || projectRun.abort !== undefined
     }
 
-    /** Take the project for this window. False when another window is already working on it. */
-    async function claimProject(project: BatonProject): Promise<boolean> {
+    /** Works out what to run from the saved project, which another window may have moved on. */
+    type NextProject = (saved: BatonProject | undefined) => BatonProject | undefined
+
+    /** Take the project for this window, unless another window is already working on it. */
+    async function claimProject(next: NextProject) {
       const directory = workingDirectory()
-      const claim = { mine: false }
+      const claim: { project?: BatonProject; saved?: BatonProject; busy: boolean } = { busy: false }
       await updatePersisted((draft) => {
         const saved = draft.projects?.[directory]
-        if (saved?.project.status === "running" && saved.pid !== process.pid && isAlive(saved.pid)) return
-        claim.mine = true
+        if (saved?.project.status === "running" && saved.pid !== process.pid && isAlive(saved.pid)) {
+          claim.busy = true
+          return
+        }
+        claim.saved = saved?.project
+        const project = next(saved?.project)
+        if (!project) return
+        claim.project = project
         const others = Object.entries(draft.projects ?? {}).filter(([, item]) => item.project.status !== "finished")
         draft.projects = {
           ...Object.fromEntries(others),
           [directory]: { project, pid: process.pid, baseline: saved?.baseline },
         }
       })
-      return claim.mine
+      return claim
     }
 
     function createProjectDriver(signal: AbortSignal): ProjectDriver {
@@ -1472,25 +1484,47 @@ export const {
       }
     }
 
-    async function startProject(project: BatonProject) {
+    async function startProject(next: NextProject) {
       if (projectRun.abort) return
       const abort = new AbortController()
       projectRun.abort = abort
       interrupted = false
       try {
-        if (!(await claimProject(project))) {
+        const claim = await claimProject(next)
+        if (claim.busy) {
           toast.show({ variant: "warning", message: "Another Baton window is working on this project." })
+          return
+        }
+        const project = claim.project
+        if (!project) {
+          setState("project", claim.saved)
+          toast.show({ variant: "info", message: "Another Baton window has already moved this project on." })
+          return
+        }
+        const maxRounds = config.data.baton?.project_rounds ?? DEFAULT_PROJECT_ROUNDS
+        if (maxRounds === 0) {
+          const paused: BatonProject = {
+            ...project,
+            status: "paused",
+            reason: "Keep going is off. Turn it on in /settings first.",
+          }
+          setState("project", paused)
+          await rememberProject({ project: paused })
           return
         }
         setState({ project, waiting: undefined, saveNote: undefined, error: undefined })
         const result = await runProject(project, createProjectDriver(abort.signal), {
-          maxRounds: config.data.baton?.project_rounds || DEFAULT_PROJECT_ROUNDS,
+          maxRounds,
           askFirst: config.data.baton?.approval === "ask",
           signal: abort.signal,
         })
         if (projectRun.closing) return
-        if (result.status === "finished" && Object.keys(tracking.files).length > 0)
-          await saveApproved({ subject: "Final check" })
+        // The final check saw these files too. They are what the check command wrote, such as screenshots.
+        if (result.status === "finished" && Object.keys(tracking.files).length > 0) {
+          if (config.data.baton?.approval === "ask")
+            setState("saveNote", "The last check changed some files. /keep saves them.")
+          else await saveApproved({ subject: "Final check" })
+        }
         setState({
           phase: result.status === "finished" ? "done" : "awaiting_user",
           waiting: undefined,
@@ -1588,7 +1622,7 @@ export const {
             })
             if (outcome.kind === "project") result.milestones = outcome.milestones
           })
-          if (result.milestones) await startProject(createProject(goal, result.milestones))
+          if (result.milestones) await startProject(() => createProject(goal, result.milestones ?? []))
           else await saveIfApproved()
         } catch (error) {
           toast.error(error)
@@ -1608,9 +1642,10 @@ export const {
         // Load the coder's session first, or it would start a new one and lose what it was doing.
         if (state.coderSessionID && !state.coderSessionID.startsWith("cli:"))
           await data.session.sync(state.coderSessionID).catch(() => {})
-        await startProject(options.interrupted ? { ...project, status: "running" } : continueProject(project)).catch(
-          toast.error,
-        )
+        await startProject((saved) => {
+          if (options.interrupted) return saved?.status === "running" ? saved : undefined
+          return saved?.status === "paused" ? continueProject(saved) : undefined
+        }).catch(toast.error)
       },
       async sendDirect(role: HandoffRole, text: string) {
         try {
@@ -1653,6 +1688,10 @@ export const {
       },
       async acceptReview() {
         if (isRunning()) return
+        if (runsInOtherWindow()) {
+          toast.show({ variant: "warning", message: "Another Baton window is working on this project." })
+          return
+        }
         const project = state.project
         const current = project?.status === "paused" ? currentMilestone(project) : undefined
         // Keeping work the reviewer has judged settles that milestone. Keeping half-done work only saves it.
@@ -1665,7 +1704,10 @@ export const {
           includeMixed: true,
           subject: inProject ? `${current.id}: ${current.title}` : undefined,
         })
-        if (project && settles && saved.ok) await startProject(continueProject(acceptMilestone(project)))
+        if (!settles || !saved.ok) return
+        await startProject((latest) =>
+          latest && currentMilestone(latest)?.id === current.id ? continueProject(acceptMilestone(latest)) : undefined,
+        ).catch(toast.error)
       },
       /** Stop working. Pass `closing` when Baton is quitting, so a project resumes next time. */
       async abort(options: { closing?: boolean } = {}) {

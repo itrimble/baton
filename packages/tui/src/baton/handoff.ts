@@ -28,6 +28,8 @@ export interface HandoffDriver {
     model: ModelSelection
     text: string
     signal: AbortSignal
+    /** The same question again after an outage. A reviewer still judges the files as they were the first time. */
+    retrying?: boolean
   }): Promise<string>
   captureDiff(): Promise<{ diff: string; stats: BatonDiffStats }>
   runTests(command: string, signal: AbortSignal): Promise<BatonTestStatus>
@@ -241,12 +243,17 @@ export class BatonHandoffController {
         this.sink.update({ testStatus: await this.driver.runTests(command, controller.signal) })
       }
       this.sink.update({ phase: "reviewing" })
-      const text = buildProjectAuditPrompt(project, this.sink.get().testStatus)
       const ask = async () => {
+        await this.refreshDiff()
         if (controller.signal.aborted) return undefined
+        const text = buildProjectAuditPrompt(project, this.sink.get())
         return parseAudit(await this.ask("orchestrator", model, text, controller.signal, options.retry))
       }
-      return (await ask()) ?? (await ask())
+      const audit = (await ask()) ?? (await ask())
+      // A failing check outranks the model's word that nothing is missing.
+      if (audit?.missing.length === 0 && this.sink.get().testStatus.status === "failed")
+        return { missing: [{ title: "Make the check pass", details: `\`${command}\` fails on the finished project.` }] }
+      return audit
     } catch (error) {
       if (controller.signal.aborted) return undefined
       throw error
@@ -270,10 +277,12 @@ export class BatonHandoffController {
     signal: AbortSignal,
     retry: HandoffOptions["retry"] = (work) => work(),
   ): Promise<string> {
+    const tries = { count: 0 }
     return retry(async () => {
+      const retrying = tries.count++ > 0
       const sessionID = await this.driver.ensureSession(role, model)
       this.sink.update(role === "orchestrator" ? { orchestratorSessionID: sessionID } : { coderSessionID: sessionID })
-      return this.driver.promptAndWait({ role, sessionID, model, text, signal })
+      return this.driver.promptAndWait({ role, sessionID, model, text, signal, retrying })
     })
   }
 

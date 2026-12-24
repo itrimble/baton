@@ -21,6 +21,8 @@ export async function withRetry<T>(
     if (result.ok) return result.value
     if (options.signal.aborted) throw result.error
     const error = result.error instanceof Error ? result.error.message : String(result.error)
+    // Waiting doesn't install a missing program.
+    if (/not installed/i.test(error)) throw result.error
     options.onWait({ attempt: index + 1, of: waits.length, waitMs, error })
     await sleep(waitMs, options.signal)
     options.onWait(undefined)

@@ -145,6 +145,7 @@ export async function runProject(
       }
 
       if (milestone.status === "approved") {
+        if (options.askFirst) return pause(`${milestone.id} is approved. /keep saves it and carries on.`)
         const problem = await save(milestone, milestone.title)
         if (problem) return pause(problem)
         continue
