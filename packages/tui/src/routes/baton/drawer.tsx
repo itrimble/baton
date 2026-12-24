@@ -19,7 +19,8 @@ import {
 import { formatRunTiming } from "../../baton/timing"
 import { taskMarker } from "./feeds"
 
-export type DrawerTab = "tasks" | "diff" | "tests" | "stats"
+export const DRAWER_TABS = ["tasks", "diff", "tests", "stats"] as const
+export type DrawerTab = (typeof DRAWER_TABS)[number]
 
 export function BatonDrawer(props: {
   baton: BatonContext
@@ -36,6 +37,8 @@ export function BatonDrawer(props: {
   onCopyDiff: () => void
 }) {
   const theme = useTheme()
+  const tabStyle = (tab: DrawerTab) =>
+    props.drawerTab() === tab ? TextAttributes.BOLD | TextAttributes.UNDERLINE : TextAttributes.NONE
 
   return (
     <box
@@ -66,20 +69,17 @@ export function BatonDrawer(props: {
           <box onMouseUp={() => props.onSelectTab("tasks")}>
             <text
               fg={props.drawerTab() === "tasks" ? theme.text.base : theme.text.muted}
-              attributes={props.drawerTab() === "tasks" ? TextAttributes.BOLD : TextAttributes.NONE}
+              attributes={tabStyle("tasks")}
             >
               {`Tasks (${props.baton.state.tasks.length})`}
             </text>
           </box>
           <box
-            onMouseUp={() => {
-              props.onSelectTab("diff")
-              void props.baton.refreshDiff()
-            }}
+            onMouseUp={() => props.onSelectTab("diff")}
           >
             <text
               fg={props.drawerTab() === "diff" ? theme.text.base : theme.text.muted}
-              attributes={props.drawerTab() === "diff" ? TextAttributes.BOLD : TextAttributes.NONE}
+              attributes={tabStyle("diff")}
             >
               {`Unified Diff (+${props.baton.state.diffStats.additions}/-${props.baton.state.diffStats.deletions})`}
             </text>
@@ -87,26 +87,24 @@ export function BatonDrawer(props: {
           <box onMouseUp={() => props.onSelectTab("tests")}>
             <text
               fg={props.drawerTab() === "tests" ? theme.text.base : theme.text.muted}
-              attributes={props.drawerTab() === "tests" ? TextAttributes.BOLD : TextAttributes.NONE}
+              attributes={tabStyle("tests")}
             >
               {`Tests (${props.baton.state.testStatus.status})`}
             </text>
           </box>
           <box
-            onMouseUp={() => {
-              props.onSelectTab("stats")
-              void props.baton.refreshTelemetry()
-            }}
+            onMouseUp={() => props.onSelectTab("stats")}
           >
             <text
               fg={props.drawerTab() === "stats" ? theme.text.base : theme.text.muted}
-              attributes={props.drawerTab() === "stats" ? TextAttributes.BOLD : TextAttributes.NONE}
+              attributes={tabStyle("stats")}
             >
               {`${NF.stats} Stats`}
             </text>
           </box>
         </box>
         <box flexDirection="row" gap={2}>
+          <text fg={theme.text.faint} wrapMode="none">[Shift+Tab Next]</text>
           <Show when={props.drawerTab() === "diff" && props.baton.state.diff.trim().length > 0}>
             <box onMouseUp={props.onCopyDiff}>
               <text fg={theme.text.action.primary.base}>[Copy Diff]</text>

@@ -1,0 +1,102 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test"
+import fs from "fs"
+import os from "os"
+import path from "path"
+import { describeSave, markFiles, MIXED, saveApprovedWork, trackChanges, type FileMarks } from "./autosave"
+import { captureWorkingDiff } from "./git"
+
+let repo = ""
+const message = { subject: "Add menu", body: "Goal: menu" }
+
+function git(...args: string[]) {
+  const result = Bun.spawnSync(["git", ...args], { cwd: repo })
+  return result.stdout.toString().trim()
+}
+function write(file: string, text: string) {
+  fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true })
+  fs.writeFileSync(path.join(repo, file), text)
+}
+async function work(owned: FileMarks, change: () => void) {
+  const before = (await markFiles(repo))!
+  change()
+  return trackChanges(owned, before, (await markFiles(repo))!)
+}
+
+beforeEach(() => {
+  repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "baton-save-")))
+  git("init", "-q", "-b", "main")
+  git("config", "user.name", "T")
+  git("config", "user.email", "t@example.invalid")
+  git("config", "commit.gpgsign", "false")
+  write("app.js", "1\n")
+  write("old.js", "1\n")
+  write("mine.js", "1\n")
+  git("add", "-A")
+  git("commit", "-qm", "init")
+})
+afterEach(() => fs.rmSync(repo, { recursive: true, force: true }))
+
+describe("baton autosave", () => {
+  it("commits edits, new files and deletions, and leaves the user's own work alone", async () => {
+    write("mine.js", "my edit\n")
+    git("add", "mine.js")
+    write("notes [1].txt", "mine\n")
+    const owned = await work({}, () => {
+      write("app.js", "2\n")
+      write("new dir/a [1].js", "new\n")
+      fs.rmSync(path.join(repo, "old.js"))
+    })
+    const result = await saveApprovedWork(repo, owned, message)
+    expect(result).toMatchObject({ files: 3, skipped: [] })
+    expect(git("show", "--name-status", "--format=%s", "HEAD").split("\n").filter(Boolean)).toEqual([
+      "Add menu",
+      "M\tapp.js",
+      "A\tnew dir/a [1].js",
+      "D\told.js",
+    ])
+    expect(git("status", "--porcelain").split("\n")).toEqual(["M  mine.js", '?? "notes [1].txt"'])
+  })
+
+  it("does not commit a file that also holds the user's edits", async () => {
+    write("app.js", "my edit\n")
+    const owned = await work({}, () => write("app.js", "my edit\nbaton\n"))
+    expect(owned).toEqual({ "app.js": MIXED })
+    expect(describeSave(await saveApprovedWork(repo, owned, message))).toBe(
+      "Not committed: app.js also has edits Baton didn't make.",
+    )
+    const clean = await work({}, () => write("old.js", "2\n"))
+    write("old.js", "2\nmine\n")
+    expect(await saveApprovedWork(repo, clean, message)).toHaveProperty("reason")
+    expect(git("rev-list", "--count", "HEAD")).toBe("1")
+  })
+
+  it("keeps work from an unapproved run and saves it once a later run is approved", async () => {
+    const first = await work({}, () => write("app.js", "2\n"))
+    const second = await work(first, () => write("old.js", "2\n"))
+    expect(await saveApprovedWork(repo, await work(second, () => write("app.js", "3\n")), message)).toMatchObject({ files: 2 })
+  })
+
+  it("leaves out files that may hold secrets", async () => {
+    const owned = await work({}, () => {
+      write(".env", "KEY=1\n")
+      write(".env.example", "KEY=\n")
+    })
+    expect(await saveApprovedWork(repo, owned, message)).toMatchObject({ files: 1, skipped: [".env"] })
+    expect(git("show", "--name-only", "--format=", "HEAD")).toBe(".env.example")
+  })
+
+  it("restores the index when a hook refuses the commit", async () => {
+    write(".git/hooks/pre-commit", "#!/bin/sh\necho nope >&2\nexit 1\n")
+    fs.chmodSync(path.join(repo, ".git/hooks/pre-commit"), 0o755)
+    const owned = await work({}, () => write("new.js", "1\n"))
+    expect(describeSave(await saveApprovedWork(repo, owned, message))).toContain("nope")
+    expect(git("status", "--porcelain")).toBe("?? new.js")
+  })
+
+  it("shows the reviewer every new file, including those in new folders", async () => {
+    for (let index = 0; index < 20; index += 1) write(`fresh/f${index}.js`, `${index}\n`)
+    const captured = await captureWorkingDiff(repo)
+    expect(captured.stats).toEqual({ files: 20, additions: 20, deletions: 0 })
+    expect(git("diff", "--cached", "--name-only")).toBe("")
+  })
+})

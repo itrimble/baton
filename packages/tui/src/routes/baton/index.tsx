@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
-import { TextAttributes, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
+import { TextAttributes, type MouseEvent, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
+import { useRenderer } from "@opentui/solid"
 import { useBaton } from "../../context/baton"
 import { useClipboard } from "../../context/clipboard"
 import { useData } from "../../context/data"
@@ -13,6 +14,7 @@ import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { useConfig, useCursorStyle } from "../../config"
 import { Keymap } from "../../context/keymap"
 import { SplitBorder } from "../../ui/border"
+import { clickedLink } from "../../ui/link"
 import { Spinner } from "../../component/spinner"
 import { DialogConfig } from "../../component/dialog-config"
 import { DialogMcp } from "../../component/dialog-mcp"
@@ -32,6 +34,7 @@ import { PermissionPrompt } from "../session/permission"
 import { getScrollAcceleration } from "../../util/scroll"
 import { emptyPrompt, usePromptHistory } from "../../prompt/history"
 import { useToast } from "../../ui/toast"
+import { openLink } from "../../baton/links"
 import { reviewOutcome } from "../../baton/next-step"
 import { cliHarnessDisplayName, isCliHarnessModel } from "../../baton/subscriptions"
 import { filterSlashCommands, resolveSlashCommand } from "../../baton/commands"
@@ -44,7 +47,7 @@ import {
 } from "../../baton/format"
 import { NF, batonPassBanner, phaseTagline, providerIcon, renderSparkline } from "../../baton/icons"
 import { formatBytesGiB, formatContextKi, formatTps, formatTtft, selectActiveHost } from "../../baton/telemetry"
-import { BatonDrawer, type DrawerTab } from "./drawer"
+import { BatonDrawer, DRAWER_TABS, type DrawerTab } from "./drawer"
 import {
   CliMessageFeed,
   CollapsedPaneControl,
@@ -67,6 +70,7 @@ export function BatonWorkspace() {
   const dialog = useDialog()
   const toast = useToast()
   const dimensions = useTerminalDimensions()
+  const renderer = useRenderer()
   const cursorStyle = useCursorStyle()
   const config = useConfig().data
 
@@ -149,6 +153,24 @@ export function BatonWorkspace() {
     const next = pane === "orchestrator" ? !orchCollapsed() : !coderCollapsed()
     setPaneCollapsed(pane, next)
     if (orchCollapsed() && coderCollapsed()) setDrawerOpen(true)
+  }
+
+  function openDrawer(tab: DrawerTab) {
+    setDrawerOpen(true)
+    setDrawerTab(tab)
+    if (tab === "diff") void baton.refreshDiff()
+    if (tab === "stats") void baton.refreshTelemetry()
+  }
+
+  // Returns nothing: a key command that returns false passes the key on, and Ctrl+D would then quit the app.
+  function toggleDrawer() {
+    if (drawerOpen()) setDrawerOpen(false)
+    else openDrawer("tasks")
+  }
+
+  function nextDrawerTab() {
+    if (!drawerOpen()) return openDrawer("tasks")
+    openDrawer(DRAWER_TABS[(DRAWER_TABS.indexOf(drawerTab()) + 1) % DRAWER_TABS.length]!)
   }
 
   function openDiffDrawer() {
@@ -315,7 +337,7 @@ export function BatonWorkspace() {
   createEffect(() => {
     const phase = baton.state.phase
     if (phase === "coding" && previousCoderPhase !== "coding") {
-      setDrawerTab("diff")
+      setDrawerTab("tasks")
       if (dimensions().height >= 26) setDrawerOpen(true)
     }
     previousCoderPhase = phase
@@ -523,12 +545,7 @@ export function BatonWorkspace() {
         setDrawerTab("tasks")
         return
       case "drawer":
-        setDrawerOpen((open) => {
-          const next = !open
-          if (next && drawerTab() === "diff") void baton.refreshDiff()
-          if (next && drawerTab() === "stats") void baton.refreshTelemetry()
-          return next
-        })
+        toggleDrawer()
         return
       case "rounds": {
         const parsed = Number(arg)
@@ -954,7 +971,14 @@ export function BatonWorkspace() {
         bind: "ctrl+d",
         title: "Toggle shared state drawer",
         group: "Baton",
-        run: () => setDrawerOpen((open) => !open),
+        run: toggleDrawer,
+      },
+      {
+        id: "baton.drawer.next_tab",
+        bind: "shift+tab",
+        title: "Next drawer tab",
+        group: "Baton",
+        run: nextDrawerTab,
       },
       {
         id: "baton.run.review",
@@ -1009,7 +1033,7 @@ export function BatonWorkspace() {
         bind: "ctrl+e",
         title: "Toggle reasoning visibility",
         group: "Baton",
-        run: () => setShowThinking((prev) => !prev),
+        run: () => void setShowThinking((prev) => !prev),
       },
       {
         id: "baton.cycle.zoom",
@@ -1208,7 +1232,18 @@ export function BatonWorkspace() {
   })
 
   return (
-    <box flexGrow={1} flexDirection="column" paddingLeft={1} paddingRight={1} paddingTop={0} paddingBottom={0} gap={0}>
+    <box
+      flexGrow={1}
+      flexDirection="column"
+      paddingLeft={1}
+      paddingRight={1}
+      onMouseUp={(event: MouseEvent) => {
+        const link = clickedLink(renderer, event)
+        if (!link) return
+        event.stopPropagation()
+        void openLink(link, baton.workingDirectory()).catch(toast.error)
+      }}
+    >
       {/* Top Header Bar */}
       <BatonHeader
         baton={baton}
@@ -1487,11 +1522,8 @@ export function BatonWorkspace() {
         terminalHeight={() => dimensions().height}
         scrollAcceleration={scrollAcceleration}
         testBadgeColor={testBadgeColor}
-        onSelectTab={(tab) => {
-          setDrawerOpen(true)
-          setDrawerTab(tab)
-        }}
-        onToggleOpen={() => setDrawerOpen((open) => !open)}
+        onSelectTab={openDrawer}
+        onToggleOpen={toggleDrawer}
         onOpenStats={() => dialog.replace(() => <DialogBatonStats baton={baton} />)}
         onCopyDiff={() => copyTarget("diff")}
       />
@@ -1499,7 +1531,7 @@ export function BatonWorkspace() {
       {/* Interactive Review Verdict Bar */}
       <Show when={outcome() === "approved"}>
         <text fg={theme.text.muted} wrapMode="none" flexShrink={0} paddingLeft={2}>
-          {`${NF.spark} Approved. Changes are in your folder, not committed. /revert stashes all uncommitted work.`}
+          {`${NF.spark} Approved. ${baton.state.saveNote ?? "/keep commits the changes."}`}
         </text>
       </Show>
       <Show when={outcome() === "decide"}>

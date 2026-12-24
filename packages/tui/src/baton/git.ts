@@ -1,3 +1,6 @@
+import fs from "fs/promises"
+import os from "os"
+import path from "path"
 import type { BatonDiffStats, BatonTestStatus } from "./types"
 
 export type DiffCaptureResult = {
@@ -5,6 +8,7 @@ export type DiffCaptureResult = {
   stats: BatonDiffStats
 }
 
+const MAX_NEW_FILES = 500
 const MAX_TEST_LINES = 200
 const DEFAULT_TEST_TIMEOUT_MS = 120_000
 
@@ -19,9 +23,15 @@ export function buildShellCommand(command: string, platform: NodeJS.Platform = p
   return ["sh", "-lc", command]
 }
 
-async function runCmd(cwd: string, argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+async function runCmd(
+  cwd: string,
+  argv: string[],
+  options: { env?: Record<string, string>; stdin?: string } = {},
+): Promise<{ code: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn(argv, {
     cwd,
+    env: { ...process.env, ...options.env },
+    stdin: options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -50,31 +60,33 @@ export function computeDiffStats(diff: string): BatonDiffStats {
   return { files, additions, deletions }
 }
 
+/** Diff new files along with the rest, using a throwaway copy of the index so your own staging is untouched. */
+async function diffWithNewFiles(cwd: string, files: string[], hasHead: boolean): Promise<string> {
+  const root = (await runCmd(cwd, ["git", "rev-parse", "--show-toplevel"])).stdout.trim()
+  const index = path.resolve(root, (await runCmd(root, ["git", "rev-parse", "--git-path", "index"])).stdout.trim())
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "baton-index-"))
+  const env = { GIT_INDEX_FILE: path.join(temporary, "index") }
+  try {
+    await fs.copyFile(index, env.GIT_INDEX_FILE).catch(() => {})
+    const add = ["git", "--literal-pathspecs", "add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul"]
+    await runCmd(root, add, { env, stdin: files.join("\0") })
+    return (await runCmd(root, ["git", "diff", ...(hasHead ? ["HEAD"] : []), "--no-color"], { env })).stdout
+  } finally {
+    await fs.rm(temporary, { recursive: true, force: true })
+  }
+}
+
 export async function captureWorkingDiff(cwd: string): Promise<DiffCaptureResult> {
   const hasHead = (await runCmd(cwd, ["git", "rev-parse", "--verify", "HEAD"])).code === 0
   const tracked = hasHead
     ? await runCmd(cwd, ["git", "diff", "HEAD", "--no-color"])
     : await runCmd(cwd, ["git", "diff", "--no-color"])
 
-  const status = await runCmd(cwd, ["git", "status", "--short"])
-  const untrackedLines = status.stdout
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith("?? "))
-    .map((line) => line.slice(3).trim())
-    .filter(Boolean)
-
-  let diff = tracked.stdout
-  if (untrackedLines.length > 0) {
-    const nullPath = nullDiffPath()
-    const sections = await Promise.all(
-      untrackedLines.slice(0, 12).map(async (relPath) => {
-        const result = await runCmd(cwd, ["git", "diff", "--no-index", "--no-color", nullPath, relPath])
-        return result.stdout
-      }),
-    )
-    const extra = sections.filter(Boolean).join("\n")
-    if (extra) diff = diff ? `${diff.trimEnd()}\n${extra}` : extra
-  }
+  const untracked = (await runCmd(cwd, ["git", "ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/"])).stdout
+    .split("\0")
+    .filter((file) => file && !file.endsWith("/"))
+    .slice(0, MAX_NEW_FILES)
+  const diff = untracked.length > 0 ? await diffWithNewFiles(cwd, untracked, hasHead) : tracked.stdout
 
   return {
     diff,

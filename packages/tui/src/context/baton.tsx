@@ -4,6 +4,7 @@ import path from "path"
 import type { SessionMessageInfo } from "@opencode/client"
 import { SessionTurn } from "@opencode/util/session-turn"
 import { createSimpleContext } from "./helper"
+import { useConfig } from "../config"
 import { useClient } from "./client"
 import { useData } from "./data"
 import { useLocation } from "./location"
@@ -15,6 +16,7 @@ import { useDialog } from "../ui/dialog"
 import { useToast } from "../ui/toast"
 import { DialogBatonModel } from "../component/dialog-baton-model"
 import { DialogBatonMachines } from "../component/dialog-baton-machines"
+import { describeSave, markFiles, saveApprovedWork, trackChanges, type FileMarks } from "../baton/autosave"
 import { captureWorkingDiff, revertTrackedWorkingDiff, runTestCommand } from "../baton/git"
 import { BatonHandoffController, type HandoffDriver, type HandoffRole } from "../baton/handoff"
 import {
@@ -35,6 +37,7 @@ import {
   type SavedRemoteMachine,
   type TailscalePeer,
 } from "../baton/machines"
+import { hidePromptDiff } from "../baton/review-diff"
 import { getCliHarnessId, isCliHarnessModel, runCliHarnessExec } from "../baton/subscriptions"
 import {
   createInitialLiveStats,
@@ -82,6 +85,8 @@ type PersistedBatonRun = {
   orchestratorSessionID?: string | null
   coderSessionID?: string | null
   timing?: BatonRunTiming["totals"]
+  suggestion?: string
+  saveNote?: string
   updatedAt: number
 }
 
@@ -93,7 +98,13 @@ type PersistedBatonConfig = {
   activeMachineId?: string | null
   customMachines?: SavedRemoteMachine[]
   lastRun?: PersistedBatonRun | null
+  /** CLI replies have no session to reload from, so the latest ones are kept here. */
+  cliMessages?: { directory: string; orchestrator: BatonCliMessage[]; coder: BatonCliMessage[] }
+  /** Files Baton changed that aren't committed yet. */
+  unsaved?: { directory: string; files: FileMarks }
 }
+
+const MAX_SAVED_CLI_MESSAGES = 12
 
 const LOCAL_PROVIDER_HINTS = [
   "lab",
@@ -174,7 +185,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
     const dialog = useDialog()
     const toast = useToast()
 
-    const [persisted, updatePersisted] = storage.store<PersistedBatonConfig>("baton", {
+    const [persisted, writePersisted] = storage.store<PersistedBatonConfig>("baton", {
       initial: {
         orchestratorModel: null,
         coderModel: null,
@@ -182,6 +193,15 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
         maxRounds: 3,
       },
     })
+
+    // One write at a time. Concurrent writes wait on a file lock that doesn't keep their order, so an older phase
+    // could land last and an approved run would come back as unfinished.
+    let writes = Promise.resolve()
+    function updatePersisted(mutation: (draft: PersistedBatonConfig) => void) {
+      const write = writes.then(() => writePersisted(mutation))
+      writes = write.catch(() => {})
+      return write
+    }
 
     const envOrchestrator = parseEnvModel(process.env.BATON_ORCHESTRATOR)
     const envCoder = parseEnvModel(process.env.BATON_CODER)
@@ -204,6 +224,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
         : savedRun.phase
       : undefined
 
+    const savedCli = persisted.cliMessages?.directory === initialDir ? persisted.cliMessages : undefined
     const initial = createInitialBatonState()
     const [state, setState] = createStore<BatonSharedState>({
       ...initial,
@@ -214,6 +235,10 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       tasks: savedRun?.tasks?.map((t) => ({ ...t })) ?? initial.tasks,
       orchestratorSessionID: savedRun?.orchestratorSessionID ?? initial.orchestratorSessionID,
       coderSessionID: savedRun?.coderSessionID ?? initial.coderSessionID,
+      orchestratorCliMessages: savedCli?.orchestrator.map((message) => ({ ...message })) ?? [],
+      coderCliMessages: savedCli?.coder.map((message) => ({ ...message })) ?? [],
+      suggestion: savedRun?.suggestion,
+      saveNote: savedRun?.saveNote,
       orchestratorModel: envOrchestrator ?? persisted.orchestratorModel ?? null,
       coderModel: envCoder ?? persisted.coderModel ?? null,
       maxRounds: persisted.maxRounds && persisted.maxRounds >= 1 ? persisted.maxRounds : 3,
@@ -246,6 +271,8 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       const orchestratorSessionID = state.orchestratorSessionID
       const coderSessionID = state.coderSessionID
       const timing = phaseWallTimes(state.timing, Date.now())
+      const suggestion = state.suggestion
+      const saveNote = state.saveNote
       const directory = workingDirectory()
       if (!goal && tasks.length === 0 && !orchestratorSessionID && !coderSessionID) return
       void updatePersisted((draft) => {
@@ -258,8 +285,25 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
           orchestratorSessionID,
           coderSessionID,
           timing,
+          suggestion,
+          saveNote,
           updatedAt: Date.now(),
         }
+      }).catch(() => {})
+    })
+
+    createEffect(() => {
+      if (state.orchestratorCliBusy || state.coderCliBusy) return
+      const keep = (messages: readonly BatonCliMessage[]) =>
+        messages
+          .slice(-MAX_SAVED_CLI_MESSAGES)
+          .map((message) => ({ ...message, text: hidePromptDiff(message.text), streaming: false }))
+      const orchestrator = keep(state.orchestratorCliMessages)
+      const coder = keep(state.coderCliMessages)
+      const directory = workingDirectory()
+      if (orchestrator.length + coder.length === 0 && !untrack(() => persisted.cliMessages)) return
+      void updatePersisted((draft) => {
+        draft.cliMessages = { directory, orchestrator, coder }
       }).catch(() => {})
     })
 
@@ -1210,6 +1254,65 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       ))
     }
 
+    const config = useConfig()
+    const tracking = {
+      active: false,
+      saving: Promise.resolve(),
+      files: persisted.unsaved?.directory === initialDir ? { ...persisted.unsaved.files } : ({} as FileMarks),
+    }
+
+    function rememberUnsaved(files: FileMarks) {
+      const directory = workingDirectory()
+      tracking.files = files
+      return updatePersisted((draft) => {
+        draft.unsaved = { directory, files }
+      }).catch(() => {})
+    }
+
+    /** Run the coder and note which files changed, so an approval can commit those files and no others. */
+    async function trackWork(work: () => Promise<unknown>) {
+      if (tracking.active) return void (await work())
+      tracking.active = true
+      const directory = workingDirectory()
+      await tracking.saving
+      const before = await markFiles(directory).catch(() => undefined)
+      try {
+        await work()
+      } finally {
+        const after = await markFiles(directory).catch(() => undefined)
+        await rememberUnsaved(before && after ? trackChanges(tracking.files, before, after) : {})
+        tracking.active = false
+      }
+    }
+
+    function saveApproved() {
+      tracking.saving = tracking.saving.then(commitApproved)
+      return tracking.saving
+    }
+
+    async function commitApproved() {
+      if (config.data.baton?.autosave === false) {
+        setState("saveNote", "Not committed: saving is off in /settings.")
+        return
+      }
+      const summary = state.feedbackHistory.at(-1)?.summary || state.goal || "Baton changes"
+      const reviewer = state.orchestratorModel
+      const result = await saveApprovedWork(workingDirectory(), tracking.files, {
+        subject: summary.length > 72 ? `${summary.slice(0, 71).trimEnd()}…` : summary,
+        body: [
+          ...(state.goal ? [`Goal: ${state.goal}`] : []),
+          `Saved by Baton${reviewer ? `. Reviewed by ${reviewer.providerID}/${reviewer.modelID}.` : "."}`,
+        ].join("\n\n"),
+      }).catch((error) => ({ reason: error instanceof Error ? error.message : String(error) }))
+      setState("saveNote", describeSave(result))
+      if ("commit" in result) await rememberUnsaved({})
+      await controller.refreshDiff().catch(() => {})
+    }
+
+    async function saveIfApproved() {
+      if (state.phase === "done" && config.data.baton?.approval !== "ask") await saveApproved()
+    }
+
     function resetWorkspace() {
       const next = createInitialBatonState()
       setState({
@@ -1261,21 +1364,27 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       resetWorkspace,
       async runHandoff(goal: string) {
         try {
-          await controller.runHandoff(goal)
+          if (!controller.isRunning()) setState("saveNote", undefined)
+          await trackWork(() => controller.runHandoff(goal))
+          await saveIfApproved()
         } catch (error) {
           toast.error(error)
         }
       },
       async sendDirect(role: HandoffRole, text: string) {
         try {
-          await controller.sendDirect(role, text)
+          if (role === "orchestrator") return void (await controller.sendDirect(role, text))
+          setState("saveNote", undefined)
+          await trackWork(() => controller.sendDirect(role, text))
         } catch (error) {
           toast.error(error)
         }
       },
       async runReviewNow() {
         try {
+          setState("saveNote", undefined)
           await controller.runReviewNow()
+          await saveIfApproved()
         } catch (error) {
           toast.error(error)
         }
@@ -1303,7 +1412,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       },
       acceptReview() {
         setState("phase", "done")
-        toast.show({ variant: "success", message: "Accepted current changes" })
+        void saveApproved()
       },
       async abort() {
         await controller.abort()
