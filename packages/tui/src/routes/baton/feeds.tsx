@@ -15,6 +15,7 @@ import {
   type ToolPreviewLineKind,
 } from "../../baton/format"
 import { NF, RELAY_DOTS } from "../../baton/icons"
+import { compactLinks } from "../../baton/links"
 import { hidePromptDiff } from "../../baton/review-diff"
 import { formatWallTime } from "../../baton/timing"
 
@@ -71,6 +72,7 @@ export function BatonMarkdown(props: { content: string; streaming?: boolean; mut
         streaming={Boolean(props.streaming)}
         tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
         conceal={true}
+        inlineHook={compactLinks}
         fg={props.muted ? theme.text.muted : theme.markdown.text}
         bg={theme.background.base}
       />

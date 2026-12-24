@@ -72,7 +72,7 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
   {
     name: "settings",
     usage: "/settings",
-    description: "Open TUI settings (theme, final approval, permissions)",
+    description: "Open TUI settings (final approval, saving, theme, permissions)",
     aliases: ["config"],
     category: "System",
   },
@@ -129,7 +129,7 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
   {
     name: "tasks",
     usage: "/tasks",
-    description: "Open the active task list in the drawer",
+    description: "Open the task list in the drawer (Shift+Tab switches tabs)",
     category: "Relay & Actions",
   },
   {
@@ -188,7 +188,7 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
   {
     name: "keep",
     usage: "/keep",
-    description: "Accept current changes and finish review",
+    description: "Accept and save the current changes",
     aliases: ["accept", "approve"],
     category: "Relay & Actions",
   },

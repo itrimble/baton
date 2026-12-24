@@ -154,6 +154,7 @@ export class BatonHandoffController {
         this.sink.update({ phase: "testing" })
         const testStatus = await this.driver.runTests(this.sink.get().testStatus.command, controller.signal)
         this.sink.update({ testStatus })
+        await this.refreshDiff()
       }
       if (controller.signal.aborted) return
 
@@ -302,6 +303,8 @@ export class BatonHandoffController {
           })
           const testResult = await this.driver.runTests(testCommand, controller.signal)
           this.sink.update({ testStatus: testResult })
+          // Tests can write files too, such as screenshots, and the reviewer should see those.
+          await this.refreshDiff()
           if (controller.signal.aborted) return
         }
 

@@ -87,6 +87,8 @@ export type BatonSharedState = {
   feedbackHistory: BatonFeedbackEntry[]
   /** The orchestrator's idea for the next prompt, shown in the empty composer after a run. */
   suggestion: string | undefined
+  /** What happened to the approved work, such as "Saved as commit 1a2b3c4 (5 files)." */
+  saveNote: string | undefined
   error?: string
 }
 
@@ -111,5 +113,6 @@ export function createInitialBatonState(): BatonSharedState {
     testStatus: { status: "idle", command: "", output: "" },
     feedbackHistory: [],
     suggestion: undefined,
+    saveNote: undefined,
   }
 }

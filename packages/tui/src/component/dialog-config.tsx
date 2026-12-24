@@ -176,6 +176,16 @@ export const settings: Setting[] = [
     keywords: ["review", "keep changes", "auto approve"],
   },
   {
+    title: "Save approved work",
+    category: "Baton",
+    path: ["baton", "autosave"],
+    description: "Whether approved changes are committed for you (never pushed)",
+    default: true,
+    values: [false, true],
+    labels: ["off", "on"],
+    keywords: ["commit", "git", "autosave"],
+  },
+  {
     title: "Mode",
     category: "Tabs",
     path: ["tabs", "mode"],

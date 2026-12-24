@@ -4,22 +4,28 @@ import { reviewOutcome } from "./next-step"
 import { buildArchitectReviewPrompt, parseVerdictFromResponse } from "./prompts"
 import { createInitialBatonState, type BatonSharedState } from "./types"
 
+const saveNote = undefined
 const diffStats = { files: 2, additions: 5, deletions: 1 }
 
 function verdict(fields: Record<string, unknown>) {
-  return "```baton-verdict\n" + JSON.stringify({ decision: "approve", summary: "ok", feedback: "", ...fields }) + "\n```"
+  return (
+    "```baton-verdict\n" + JSON.stringify({ decision: "approve", summary: "ok", feedback: "", ...fields }) + "\n```"
+  )
 }
 
 describe("baton next step", () => {
   it("asks nothing after an approval unless the user wants to confirm", () => {
-    const done = { phase: "done" as const, diffStats }
+    const done = { phase: "done" as const, diffStats, saveNote }
     expect(reviewOutcome(done, { approval: "orchestrator", kept: false })).toBe("approved")
     expect(reviewOutcome(done, { approval: "ask", kept: false })).toBe("decide")
     expect(reviewOutcome(done, { approval: "ask", kept: true })).toBe("approved")
+    const clean = { files: 0, additions: 0, deletions: 0 }
+    const saved = { phase: "done" as const, diffStats: clean, saveNote: "Saved." }
+    expect(reviewOutcome(saved, { approval: "orchestrator", kept: false })).toBe("approved")
   })
 
   it("still asks when the orchestrator did not approve", () => {
-    const waiting = { phase: "awaiting_user" as const, diffStats }
+    const waiting = { phase: "awaiting_user" as const, diffStats, saveNote }
     expect(reviewOutcome(waiting, { approval: "orchestrator", kept: false })).toBe("decide")
   })
 

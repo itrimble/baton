@@ -194,6 +194,9 @@ export const Info = Schema.Struct({
       approval: Schema.optional(Schema.Literals(["orchestrator", "ask"])).annotate({
         description: "Finish when the orchestrator approves, or ask you to confirm each finished run",
       }),
+      autosave: Schema.optional(Schema.Boolean).annotate({
+        description: "Commit the files Baton changed once the work is approved (never pushes)",
+      }),
     }),
   ).annotate({ description: "Baton handoff settings" }),
   tabs: Schema.optional(

@@ -4,6 +4,7 @@ import path from "path"
 import type { SessionMessageInfo } from "@opencode/client"
 import { SessionTurn } from "@opencode/util/session-turn"
 import { createSimpleContext } from "./helper"
+import { useConfig } from "../config"
 import { useClient } from "./client"
 import { useData } from "./data"
 import { useLocation } from "./location"
@@ -15,6 +16,7 @@ import { useDialog } from "../ui/dialog"
 import { useToast } from "../ui/toast"
 import { DialogBatonModel } from "../component/dialog-baton-model"
 import { DialogBatonMachines } from "../component/dialog-baton-machines"
+import { describeSave, markFiles, saveApprovedWork, trackChanges, type FileMarks } from "../baton/autosave"
 import { captureWorkingDiff, revertTrackedWorkingDiff, runTestCommand } from "../baton/git"
 import { BatonHandoffController, type HandoffDriver, type HandoffRole } from "../baton/handoff"
 import {
@@ -35,6 +37,7 @@ import {
   type SavedRemoteMachine,
   type TailscalePeer,
 } from "../baton/machines"
+import { hidePromptDiff } from "../baton/review-diff"
 import { getCliHarnessId, isCliHarnessModel, runCliHarnessExec } from "../baton/subscriptions"
 import {
   createInitialLiveStats,
@@ -82,6 +85,8 @@ type PersistedBatonRun = {
   orchestratorSessionID?: string | null
   coderSessionID?: string | null
   timing?: BatonRunTiming["totals"]
+  suggestion?: string
+  saveNote?: string
   updatedAt: number
 }
 
@@ -93,7 +98,13 @@ type PersistedBatonConfig = {
   activeMachineId?: string | null
   customMachines?: SavedRemoteMachine[]
   lastRun?: PersistedBatonRun | null
+  /** CLI replies have no session to reload from, so the latest ones are kept here. */
+  cliMessages?: { directory: string; orchestrator: BatonCliMessage[]; coder: BatonCliMessage[] }
+  /** Files Baton changed that aren't committed yet. */
+  unsaved?: { directory: string; files: FileMarks }
 }
+
+const MAX_SAVED_CLI_MESSAGES = 12
 
 const LOCAL_PROVIDER_HINTS = [
   "lab",
@@ -161,7 +172,11 @@ function extractAssistantText(messages: readonly SessionMessageInfo[], sinceInde
   return lastAssistant ? collect([lastAssistant]) : ""
 }
 
-export const { use: useBaton, provider: BatonProvider, context: BatonRawContext } = createSimpleContext({
+export const {
+  use: useBaton,
+  provider: BatonProvider,
+  context: BatonRawContext,
+} = createSimpleContext({
   name: "Baton",
   init: () => {
     const client = useClient()
@@ -174,7 +189,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
     const dialog = useDialog()
     const toast = useToast()
 
-    const [persisted, updatePersisted] = storage.store<PersistedBatonConfig>("baton", {
+    const [persisted, writePersisted] = storage.store<PersistedBatonConfig>("baton", {
       initial: {
         orchestratorModel: null,
         coderModel: null,
@@ -182,6 +197,15 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
         maxRounds: 3,
       },
     })
+
+    // One write at a time. Concurrent writes wait on a file lock that doesn't keep their order, so an older phase
+    // could land last and an approved run would come back as unfinished.
+    let writes = Promise.resolve()
+    function updatePersisted(mutation: (draft: PersistedBatonConfig) => void) {
+      const write = writes.then(() => writePersisted(mutation))
+      writes = write.catch(() => {})
+      return write
+    }
 
     const envOrchestrator = parseEnvModel(process.env.BATON_ORCHESTRATOR)
     const envCoder = parseEnvModel(process.env.BATON_CODER)
@@ -204,6 +228,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
         : savedRun.phase
       : undefined
 
+    const savedCli = persisted.cliMessages?.directory === initialDir ? persisted.cliMessages : undefined
     const initial = createInitialBatonState()
     const [state, setState] = createStore<BatonSharedState>({
       ...initial,
@@ -214,6 +239,10 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       tasks: savedRun?.tasks?.map((t) => ({ ...t })) ?? initial.tasks,
       orchestratorSessionID: savedRun?.orchestratorSessionID ?? initial.orchestratorSessionID,
       coderSessionID: savedRun?.coderSessionID ?? initial.coderSessionID,
+      orchestratorCliMessages: savedCli?.orchestrator.map((message) => ({ ...message })) ?? [],
+      coderCliMessages: savedCli?.coder.map((message) => ({ ...message })) ?? [],
+      suggestion: savedRun?.suggestion,
+      saveNote: savedRun?.saveNote,
       orchestratorModel: envOrchestrator ?? persisted.orchestratorModel ?? null,
       coderModel: envCoder ?? persisted.coderModel ?? null,
       maxRounds: persisted.maxRounds && persisted.maxRounds >= 1 ? persisted.maxRounds : 3,
@@ -225,9 +254,11 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
 
     if (state.orchestratorSessionID && !state.orchestratorSessionID.startsWith("cli:")) {
       void data.session.sync(state.orchestratorSessionID).catch(() => {})
+      void data.session.message.sync(state.orchestratorSessionID).catch(() => {})
     }
     if (state.coderSessionID && !state.coderSessionID.startsWith("cli:")) {
       void data.session.sync(state.coderSessionID).catch(() => {})
+      void data.session.message.sync(state.coderSessionID).catch(() => {})
     }
 
     const availableModels = createMemo(() => data.location.model.list(location.ref) ?? [])
@@ -246,6 +277,8 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       const orchestratorSessionID = state.orchestratorSessionID
       const coderSessionID = state.coderSessionID
       const timing = phaseWallTimes(state.timing, Date.now())
+      const suggestion = state.suggestion
+      const saveNote = state.saveNote
       const directory = workingDirectory()
       if (!goal && tasks.length === 0 && !orchestratorSessionID && !coderSessionID) return
       void updatePersisted((draft) => {
@@ -258,8 +291,25 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
           orchestratorSessionID,
           coderSessionID,
           timing,
+          suggestion,
+          saveNote,
           updatedAt: Date.now(),
         }
+      }).catch(() => {})
+    })
+
+    createEffect(() => {
+      if (state.orchestratorCliBusy || state.coderCliBusy) return
+      const keep = (messages: readonly BatonCliMessage[]) =>
+        messages
+          .slice(-MAX_SAVED_CLI_MESSAGES)
+          .map((message) => ({ ...message, text: hidePromptDiff(message.text), streaming: false }))
+      const orchestrator = keep(state.orchestratorCliMessages)
+      const coder = keep(state.coderCliMessages)
+      const directory = workingDirectory()
+      if (orchestrator.length + coder.length === 0 && !untrack(() => persisted.cliMessages)) return
+      void updatePersisted((draft) => {
+        draft.cliMessages = { directory, orchestrator, coder }
       }).catch(() => {})
     })
 
@@ -276,12 +326,13 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
     const [stats, setStats] = createStore<BatonLiveStats>(createInitialLiveStats(workingDirectory()))
     const [tailscalePeers, setTailscalePeers] = createSignal<TailscalePeer[]>([])
     const [tailscaleAvailable, setTailscaleAvailable] = createSignal(false)
-    const [configuredProviders, setConfiguredProviders] = createSignal<ConfiguredProviderInfo[]>(
-      readConfiguredLocalProviders(),
-    )
+    const [configuredProviders, setConfiguredProviders] =
+      createSignal<ConfiguredProviderInfo[]>(readConfiguredLocalProviders())
     const [customMachines, setCustomMachines] = createSignal<SavedRemoteMachine[]>(persisted.customMachines ?? [])
     const [activeMachineId, setActiveMachineId] = createSignal<string | null>(persisted.activeMachineId ?? null)
-    const [probedEndpoints, setProbedEndpoints] = createSignal<ReadonlyMap<string, readonly ProbedEndpoint[]>>(new Map())
+    const [probedEndpoints, setProbedEndpoints] = createSignal<ReadonlyMap<string, readonly ProbedEndpoint[]>>(
+      new Map(),
+    )
     const [machinesScanning, setMachinesScanning] = createSignal(false)
 
     const machines = createMemo(() =>
@@ -390,7 +441,13 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
 
     async function refreshTelemetry() {
       const labSnapshot = await pollLabRouterHealth()
-      if (shouldKeepLabSnapshot(untrack(() => stats.labRouter), labSnapshot)) return
+      if (
+        shouldKeepLabSnapshot(
+          untrack(() => stats.labRouter),
+          labSnapshot,
+        )
+      )
+        return
       const snapshot = labSnapshot.reachable ? labSnapshot : await probeLocalEngines()
       setStats("labRouter", snapshot)
       const coder = untrack(() => state.coderModel)
@@ -434,7 +491,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
     let telemetryTimer: ReturnType<typeof setTimeout> | undefined
     const scheduleTelemetryPoll = () => {
       if (telemetryDisposed) return
-      const delay = untrack(() => state.phase !== "idle" && state.phase !== "done" ? 2000 : 5000)
+      const delay = untrack(() => (state.phase !== "idle" && state.phase !== "done" ? 2000 : 5000))
       telemetryTimer = setTimeout(async () => {
         await refreshTelemetry()
         scheduleTelemetryPoll()
@@ -592,8 +649,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
         const prefillTps = ttftMs && prefillTokens > 0 ? (prefillTokens * 1000) / ttftMs : undefined
         const selectedModel = role === "orchestrator" ? state.orchestratorModel : state.coderModel
         const modelLabel =
-          stats[role].modelLabel ??
-          (selectedModel ? `${selectedModel.providerID}/${selectedModel.modelID}` : role)
+          stats[role].modelLabel ?? (selectedModel ? `${selectedModel.providerID}/${selectedModel.modelID}` : role)
 
         setStats(role, {
           evalTps,
@@ -688,6 +744,15 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       })
     }
 
+    const config = useConfig()
+    const tracking = {
+      active: false,
+      saving: Promise.resolve(),
+      /** The files as they were when the reviewer was asked, so later changes don't count as reviewed. */
+      reviewed: undefined as FileMarks | undefined,
+      files: persisted.unsaved?.directory === initialDir ? { ...persisted.unsaved.files } : ({} as FileMarks),
+    }
+
     const driver: HandoffDriver = {
       async ensureSession(role: HandoffRole, model: ModelSelection): Promise<string> {
         if (isCliHarnessModel(model)) {
@@ -735,6 +800,9 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       },
 
       async promptAndWait(input) {
+        if (tracking.active)
+          tracking.reviewed =
+            input.role === "orchestrator" ? await markFiles(workingDirectory()).catch(() => undefined) : undefined
         const cliHarness = getCliHarnessId(input.model)
         if (cliHarness) {
           const isOrch = input.role === "orchestrator"
@@ -906,11 +974,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
           new Response(statusProc.stdout).text(),
           new Response(lsProc.stdout).text(),
         ])
-        const filePreview = files
-          .split(/\r?\n/)
-          .filter(Boolean)
-          .slice(0, 80)
-          .join("\n")
+        const filePreview = files.split(/\r?\n/).filter(Boolean).slice(0, 80).join("\n")
         return [
           `Working directory: ${dir}`,
           `Git status:\n${statusOut.trim() || "(clean working tree)"}`,
@@ -1210,6 +1274,64 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       ))
     }
 
+    function rememberUnsaved(files: FileMarks) {
+      const directory = workingDirectory()
+      tracking.files = files
+      return updatePersisted((draft) => {
+        draft.unsaved = { directory, files }
+      }).catch(() => {})
+    }
+
+    /** Run the coder and note which files changed, so an approval can commit those files and no others. */
+    async function trackWork(work: () => Promise<unknown>) {
+      if (tracking.active) return void (await work())
+      tracking.active = true
+      const directory = workingDirectory()
+      await tracking.saving
+      const before = await markFiles(directory).catch(() => undefined)
+      tracking.reviewed = undefined
+      try {
+        await work()
+      } finally {
+        const after = tracking.reviewed ?? (await markFiles(directory).catch(() => undefined))
+        await rememberUnsaved(before && after ? trackChanges(tracking.files, before, after) : {})
+        tracking.active = false
+      }
+    }
+
+    function saveApproved(options: { includeMixed?: boolean } = {}) {
+      tracking.saving = tracking.saving.then(() => commitApproved(options))
+      return tracking.saving
+    }
+
+    async function commitApproved(options: { includeMixed?: boolean }) {
+      if (config.data.baton?.autosave === false) {
+        setState("saveNote", "Not committed: saving is off in /settings.")
+        return
+      }
+      const summary = state.feedbackHistory.at(-1)?.summary || state.goal || "Baton changes"
+      const reviewer = state.orchestratorModel
+      const result = await saveApprovedWork(
+        workingDirectory(),
+        tracking.files,
+        {
+          subject: summary.length > 72 ? `${summary.slice(0, 71).trimEnd()}…` : summary,
+          body: [
+            ...(state.goal ? [`Goal: ${state.goal}`] : []),
+            `Saved by Baton${reviewer ? `. Reviewed by ${reviewer.providerID}/${reviewer.modelID}.` : "."}`,
+          ].join("\n\n"),
+        },
+        options,
+      ).catch((error) => ({ reason: error instanceof Error ? error.message : String(error) }))
+      setState("saveNote", describeSave(result))
+      if ("commit" in result) await rememberUnsaved({})
+      await controller.refreshDiff().catch(() => {})
+    }
+
+    async function saveIfApproved() {
+      if (state.phase === "done" && config.data.baton?.approval !== "ask") await saveApproved()
+    }
+
     function resetWorkspace() {
       const next = createInitialBatonState()
       setState({
@@ -1261,21 +1383,27 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       resetWorkspace,
       async runHandoff(goal: string) {
         try {
-          await controller.runHandoff(goal)
+          if (!controller.isRunning()) setState("saveNote", undefined)
+          await trackWork(() => controller.runHandoff(goal))
+          await saveIfApproved()
         } catch (error) {
           toast.error(error)
         }
       },
       async sendDirect(role: HandoffRole, text: string) {
         try {
-          await controller.sendDirect(role, text)
+          if (role === "orchestrator") return void (await controller.sendDirect(role, text))
+          setState("saveNote", undefined)
+          await trackWork(() => controller.sendDirect(role, text))
         } catch (error) {
           toast.error(error)
         }
       },
       async runReviewNow() {
         try {
-          await controller.runReviewNow()
+          setState("saveNote", undefined)
+          await trackWork(() => controller.runReviewNow())
+          await saveIfApproved()
         } catch (error) {
           toast.error(error)
         }
@@ -1283,7 +1411,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       async runTestsNow(command?: string) {
         if (command !== undefined) setTestCommand(command)
         try {
-          await controller.runTestsNow(command)
+          await trackWork(() => controller.runTestsNow(command))
         } catch (error) {
           toast.error(error)
         }
@@ -1303,7 +1431,7 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       },
       acceptReview() {
         setState("phase", "done")
-        toast.show({ variant: "success", message: "Accepted current changes" })
+        void saveApproved({ includeMixed: true })
       },
       async abort() {
         await controller.abort()
