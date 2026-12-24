@@ -1,5 +1,6 @@
 import fs from "fs"
 import path from "path"
+import { mayHoldSecrets } from "./git"
 
 /** Uncommitted files and a fingerprint of each. `MIXED` marks a file that also holds edits Baton didn't make. */
 export type FileMarks = Record<string, string>
@@ -8,7 +9,6 @@ export type SaveResult = { commit: string; files: number; skipped: string[] } | 
 export const MIXED = "mixed"
 const MAX_FILES = 500
 const GIT_TIMEOUT_MS = 120_000
-const SECRET_FILE = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|\.netrc|\.npmrc|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx))$/i
 
 /** Undefined when the folder isn't a git project or has too many changes to track. */
 export async function markFiles(cwd: string): Promise<FileMarks | undefined> {
@@ -45,15 +45,17 @@ export async function saveApprovedWork(
   cwd: string,
   owned: FileMarks,
   message: { subject: string; body: string },
+  options: { includeMixed?: boolean } = {},
 ): Promise<SaveResult> {
   const root = await gitRoot(cwd)
   const current = await markFiles(cwd)
   if (!root || !current) return { reason: "this folder isn't a git project, or it has too many changed files" }
   const pending = Object.keys(owned).filter((file) => current[file] !== undefined)
   const mixed = pending.filter((file) => owned[file] !== current[file])
-  if (mixed.length > 0) return { reason: `${listFiles(mixed)} also has edits Baton didn't make` }
-  const skipped = pending.filter((file) => SECRET_FILE.test(file))
-  const files = pending.filter((file) => !SECRET_FILE.test(file))
+  if (mixed.length > 0 && !options.includeMixed)
+    return { reason: `${listFiles(mixed)} changed outside this run. /keep commits it anyway` }
+  const skipped = pending.filter(mayHoldSecrets)
+  const files = pending.filter((file) => !mayHoldSecrets(file))
   if (files.length === 0)
     return { reason: skipped.length > 0 ? `${listFiles(skipped)} may hold secrets` : "Baton changed no files" }
   if ((await git(root, ["symbolic-ref", "-q", "HEAD"])).code !== 0) return { reason: "git isn't on a branch" }

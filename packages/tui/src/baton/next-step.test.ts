@@ -8,7 +8,9 @@ const saveNote = undefined
 const diffStats = { files: 2, additions: 5, deletions: 1 }
 
 function verdict(fields: Record<string, unknown>) {
-  return "```baton-verdict\n" + JSON.stringify({ decision: "approve", summary: "ok", feedback: "", ...fields }) + "\n```"
+  return (
+    "```baton-verdict\n" + JSON.stringify({ decision: "approve", summary: "ok", feedback: "", ...fields }) + "\n```"
+  )
 }
 
 describe("baton next step", () => {

@@ -54,15 +54,7 @@ export function BatonDrawer(props: {
       marginTop={0}
       paddingLeft={1}
       paddingRight={1}
-      height={
-        props.drawerFullHeight()
-          ? "auto"
-          : props.drawerOpen()
-            ? props.terminalHeight() >= 34
-              ? 8
-              : 5
-            : 3
-      }
+      height={props.drawerFullHeight() ? "auto" : props.drawerOpen() ? (props.terminalHeight() >= 34 ? 8 : 5) : 3}
     >
       <box flexShrink={0} flexDirection="row" justifyContent="space-between" alignItems="center">
         <box flexDirection="row" gap={2}>
@@ -74,13 +66,8 @@ export function BatonDrawer(props: {
               {`Tasks (${props.baton.state.tasks.length})`}
             </text>
           </box>
-          <box
-            onMouseUp={() => props.onSelectTab("diff")}
-          >
-            <text
-              fg={props.drawerTab() === "diff" ? theme.text.base : theme.text.muted}
-              attributes={tabStyle("diff")}
-            >
+          <box onMouseUp={() => props.onSelectTab("diff")}>
+            <text fg={props.drawerTab() === "diff" ? theme.text.base : theme.text.muted} attributes={tabStyle("diff")}>
               {`Unified Diff (+${props.baton.state.diffStats.additions}/-${props.baton.state.diffStats.deletions})`}
             </text>
           </box>
@@ -92,9 +79,7 @@ export function BatonDrawer(props: {
               {`Tests (${props.baton.state.testStatus.status})`}
             </text>
           </box>
-          <box
-            onMouseUp={() => props.onSelectTab("stats")}
-          >
+          <box onMouseUp={() => props.onSelectTab("stats")}>
             <text
               fg={props.drawerTab() === "stats" ? theme.text.base : theme.text.muted}
               attributes={tabStyle("stats")}
@@ -104,7 +89,9 @@ export function BatonDrawer(props: {
           </box>
         </box>
         <box flexDirection="row" gap={2}>
-          <text fg={theme.text.faint} wrapMode="none">[Shift+Tab Next]</text>
+          <text fg={theme.text.faint} wrapMode="none">
+            [Shift+Tab Next]
+          </text>
           <Show when={props.drawerTab() === "diff" && props.baton.state.diff.trim().length > 0}>
             <box onMouseUp={props.onCopyDiff}>
               <text fg={theme.text.action.primary.base}>[Copy Diff]</text>
@@ -131,7 +118,9 @@ export function BatonDrawer(props: {
                 </Show>
                 <Show
                   when={props.baton.state.tasks.length > 0}
-                  fallback={<text fg={theme.text.muted}>No active tasks yet. Submit a goal below to plan and code.</text>}
+                  fallback={
+                    <text fg={theme.text.muted}>No active tasks yet. Submit a goal below to plan and code.</text>
+                  }
                 >
                   <For each={props.baton.state.tasks}>
                     {(task) => (
@@ -218,7 +207,9 @@ export function BatonDrawer(props: {
                     <text fg={theme.text.action.primary.base}>[Ctrl+G Full Stats]</text>
                   </box>
                 </box>
-                <text fg={theme.text.base}>{`${NF.clock} ${formatRunTiming(props.baton.state.timing, props.nowMs())}`}</text>
+                <text
+                  fg={theme.text.base}
+                >{`${NF.clock} ${formatRunTiming(props.baton.state.timing, props.nowMs())}`}</text>
                 <text fg={theme.text.muted}>
                   {`Orch ${formatTps(props.baton.stats.orchestrator.evalTps)}t/s ${renderSparkline(props.baton.stats.orchestrator.tpsHistory, 8)} (ttft ${formatTtft(props.baton.stats.orchestrator.ttftMs)}) · Coder ${formatTps(props.baton.stats.coder.evalTps)}t/s ${renderSparkline(props.baton.stats.coder.tpsHistory, 8)} (ttft ${formatTtft(props.baton.stats.coder.ttftMs)}${
                     props.baton.stats.coder.cacheHitPct !== undefined

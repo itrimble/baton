@@ -8,6 +8,8 @@ export type DiffCaptureResult = {
   stats: BatonDiffStats
 }
 
+const SECRET_FILE =
+  /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|\.netrc|\.npmrc|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx))$/i
 const MAX_NEW_FILES = 500
 const MAX_TEST_LINES = 200
 const DEFAULT_TEST_TIMEOUT_MS = 120_000
@@ -60,6 +62,22 @@ export function computeDiffStats(diff: string): BatonDiffStats {
   return { files, additions, deletions }
 }
 
+export function mayHoldSecrets(file: string): boolean {
+  return SECRET_FILE.test(file)
+}
+
+/** Name changed secret files but drop their contents, because the diff goes to a cloud model. */
+function withholdSecrets(diff: string): string {
+  return diff
+    .split(/\n(?=diff --git )/)
+    .map((section) => {
+      const header = section.split("\n", 1)[0]!
+      const file = / "?b\/(.+?)"?$/.exec(header)?.[1]
+      return file && mayHoldSecrets(file) ? `${header}\n(contents withheld: this file may hold secrets)` : section
+    })
+    .join("\n")
+}
+
 /** Diff new files along with the rest, using a throwaway copy of the index so your own staging is untouched. */
 async function diffWithNewFiles(cwd: string, files: string[], hasHead: boolean): Promise<string> {
   const root = (await runCmd(cwd, ["git", "rev-parse", "--show-toplevel"])).stdout.trim()
@@ -67,8 +85,20 @@ async function diffWithNewFiles(cwd: string, files: string[], hasHead: boolean):
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "baton-index-"))
   const env = { GIT_INDEX_FILE: path.join(temporary, "index") }
   try {
-    await fs.copyFile(index, env.GIT_INDEX_FILE).catch(() => {})
-    const add = ["git", "--literal-pathspecs", "add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul"]
+    const original = await fs.stat(index).catch(() => undefined)
+    if (original) {
+      await fs.copyFile(index, env.GIT_INDEX_FILE)
+      // Git uses the index's own time to spot edits made in the same second, so the copy must keep it.
+      await fs.utimes(env.GIT_INDEX_FILE, original.atime, original.mtime)
+    }
+    const add = [
+      "git",
+      "--literal-pathspecs",
+      "add",
+      "--intent-to-add",
+      "--pathspec-from-file=-",
+      "--pathspec-file-nul",
+    ]
     await runCmd(root, add, { env, stdin: files.join("\0") })
     return (await runCmd(root, ["git", "diff", ...(hasHead ? ["HEAD"] : []), "--no-color"], { env })).stdout
   } finally {
@@ -82,11 +112,13 @@ export async function captureWorkingDiff(cwd: string): Promise<DiffCaptureResult
     ? await runCmd(cwd, ["git", "diff", "HEAD", "--no-color"])
     : await runCmd(cwd, ["git", "diff", "--no-color"])
 
-  const untracked = (await runCmd(cwd, ["git", "ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/"])).stdout
+  const untracked = (
+    await runCmd(cwd, ["git", "ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/"])
+  ).stdout
     .split("\0")
     .filter((file) => file && !file.endsWith("/"))
     .slice(0, MAX_NEW_FILES)
-  const diff = untracked.length > 0 ? await diffWithNewFiles(cwd, untracked, hasHead) : tracked.stdout
+  const diff = withholdSecrets(untracked.length > 0 ? await diffWithNewFiles(cwd, untracked, hasHead) : tracked.stdout)
 
   return {
     diff,

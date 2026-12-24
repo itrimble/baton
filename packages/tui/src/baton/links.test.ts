@@ -32,25 +32,50 @@ describe("baton links", () => {
   })
 
   it("refuses other schemes and missing files", () => {
-    for (const link of ["javascript:alert(1)", "ssh://host/x", "file:///nope/x.js", "missing/file.js", ""])
+    for (const link of [
+      "javascript:alert(1)",
+      "ssh://host/x",
+      "file:///nope/x.js",
+      "missing/file.js",
+      "",
+      "//server/share/a.png",
+      "file://server/share/a.png",
+    ])
       expect(resolveLink(link, dir)).toBeUndefined()
   })
 
   it("never runs a linked file", () => {
-    const flag = (name: string) => macOpenCommand(resolveLink(name, dir)!.kind === "file" ? fs.realpathSync(path.join(dir, name)) : "")[1]
+    const flag = (name: string) =>
+      macOpenCommand(resolveLink(name, dir)!.kind === "file" ? fs.realpathSync(path.join(dir, name)) : "", dir)[1]
     expect(flag("run.command")).toBe("-t")
     expect(flag("items.js")).toBe("-t")
     expect(flag("tool")).toBe("-R")
     expect(flag("report.pdf")).toBe("-R")
     expect(flag("Evil.app")).toBe("-R")
+    const page = path.join(dir, "page.html")
+    fs.writeFileSync(page, "<p>hi</p>")
+    expect(macOpenCommand(page, dir)).toEqual(["open", page])
+    expect(macOpenCommand(page, path.join(dir, "my shots"))[1]).toBe("-t")
   })
 
   it("hides a file link's address but not a web link's", () => {
     const span = (text: string, url?: string) => ({ text, code: false, ...(url ? { link: { url } } : {}) })
-    const link = (label: string, url: string) => [span(label, url), span(" "), span("(", url), span(url, url), span(")", url)]
-    const text = (spans: ReturnType<typeof link>) => compactLinks(spans).map((item) => item.text).join("")
-    expect(text([span("in "), ...link("items.js", "file:///p/items.js#L282-L348"), span(", ok")])).toBe("in items.js:282, ok")
+    const link = (label: string, url: string) => [
+      span(label, url),
+      span(" "),
+      span("(", url),
+      span(url, url),
+      span(")", url),
+    ]
+    const text = (spans: ReturnType<typeof link>) =>
+      compactLinks(spans)
+        .map((item) => item.text)
+        .join("")
+    expect(text([span("in "), ...link("items.js", "file:///p/items.js#L282-L348"), span(", ok")])).toBe(
+      "in items.js:282, ok",
+    )
     expect(text(link("M4.png", "file:///p/M4.png"))).toBe("M4.png")
+    expect(text(link("README.md", "file:///p/evil.html"))).toBe("README.md (file:///p/evil.html)")
     expect(text(link("docs", "https://a.com"))).toBe("docs (https://a.com)")
   })
 })

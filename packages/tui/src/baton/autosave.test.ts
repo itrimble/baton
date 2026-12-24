@@ -62,18 +62,21 @@ describe("baton autosave", () => {
     const owned = await work({}, () => write("app.js", "my edit\nbaton\n"))
     expect(owned).toEqual({ "app.js": MIXED })
     expect(describeSave(await saveApprovedWork(repo, owned, message))).toBe(
-      "Not committed: app.js also has edits Baton didn't make.",
+      "Not committed: app.js changed outside this run. /keep commits it anyway.",
     )
     const clean = await work({}, () => write("old.js", "2\n"))
     write("old.js", "2\nmine\n")
     expect(await saveApprovedWork(repo, clean, message)).toHaveProperty("reason")
     expect(git("rev-list", "--count", "HEAD")).toBe("1")
+    expect(await saveApprovedWork(repo, clean, message, { includeMixed: true })).toMatchObject({ files: 1 })
   })
 
   it("keeps work from an unapproved run and saves it once a later run is approved", async () => {
     const first = await work({}, () => write("app.js", "2\n"))
     const second = await work(first, () => write("old.js", "2\n"))
-    expect(await saveApprovedWork(repo, await work(second, () => write("app.js", "3\n")), message)).toMatchObject({ files: 2 })
+    expect(await saveApprovedWork(repo, await work(second, () => write("app.js", "3\n")), message)).toMatchObject({
+      files: 2,
+    })
   })
 
   it("leaves out files that may hold secrets", async () => {
@@ -83,6 +86,20 @@ describe("baton autosave", () => {
     })
     expect(await saveApprovedWork(repo, owned, message)).toMatchObject({ files: 1, skipped: [".env"] })
     expect(git("show", "--name-only", "--format=", "HEAD")).toBe(".env.example")
+  })
+
+  it("keeps the contents of secret files away from the reviewer", async () => {
+    write(".env", "TOKEN=old\n")
+    git("add", "-f", ".env")
+    git("commit", "-qm", "env")
+    write(".env", "TOKEN=hunter2\n")
+    write("certs/site.key", "hunter3\n")
+    write("app.js", "2\n")
+    const { diff } = await captureWorkingDiff(repo)
+    expect(diff).not.toMatch(/hunter|TOKEN/)
+    expect(diff).toContain("b/.env")
+    expect(diff).toContain("b/certs/site.key")
+    expect(diff).toContain("+2")
   })
 
   it("restores the index when a hook refuses the commit", async () => {
