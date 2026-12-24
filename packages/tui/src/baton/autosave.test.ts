@@ -102,6 +102,24 @@ describe("baton autosave", () => {
     expect(diff).toContain("+2")
   })
 
+  it("withholds secrets whatever the git settings, and when the file is renamed", async () => {
+    write(".env", "TOKEN=hunter2\nA=1\nB=2\nC=3\nD=4\n")
+    git("add", "-f", ".env")
+    git("commit", "-qm", "env")
+    for (const setting of ["diff.noprefix", "diff.mnemonicPrefix"]) {
+      git("config", setting, "true")
+      write(".env", "TOKEN=hunter3\nA=1\nB=2\nC=3\nD=4\n")
+      write("new.js", "1\n")
+      expect((await captureWorkingDiff(repo)).diff).not.toContain("hunter")
+      git("config", "--unset", setting)
+    }
+    git("checkout", "-q", ".env")
+    git("config", "diff.renames", "true")
+    git("mv", ".env", "settings.txt")
+    write("settings.txt", "TOKEN=\nA=1\nB=2\nC=3\nD=4\n")
+    expect((await captureWorkingDiff(repo)).diff).not.toContain("hunter")
+  })
+
   it("restores the index when a hook refuses the commit", async () => {
     write(".git/hooks/pre-commit", "#!/bin/sh\necho nope >&2\nexit 1\n")
     fs.chmodSync(path.join(repo, ".git/hooks/pre-commit"), 0o755)

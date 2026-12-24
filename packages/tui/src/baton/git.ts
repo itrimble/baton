@@ -10,6 +10,8 @@ export type DiffCaptureResult = {
 
 const SECRET_FILE =
   /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|\.netrc|\.npmrc|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx))$/i
+// Fixed whatever the user's git settings say, because withholdSecrets reads the file names from this format.
+const DIFF_FORMAT = ["--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"]
 const MAX_NEW_FILES = 500
 const MAX_TEST_LINES = 200
 const DEFAULT_TEST_TIMEOUT_MS = 120_000
@@ -73,7 +75,10 @@ function withholdSecrets(diff: string): string {
     .map((section) => {
       const header = section.split("\n", 1)[0]!
       const file = / "?b\/(.+?)"?$/.exec(header)?.[1]
-      return file && mayHoldSecrets(file) ? `${header}\n(contents withheld: this file may hold secrets)` : section
+      // A name that can't be read counts as a secret.
+      return section && (!file || mayHoldSecrets(file))
+        ? `${header}\n(contents withheld: this file may hold secrets)`
+        : section
     })
     .join("\n")
 }
@@ -100,7 +105,7 @@ async function diffWithNewFiles(cwd: string, files: string[], hasHead: boolean):
       "--pathspec-file-nul",
     ]
     await runCmd(root, add, { env, stdin: files.join("\0") })
-    return (await runCmd(root, ["git", "diff", ...(hasHead ? ["HEAD"] : []), "--no-color"], { env })).stdout
+    return (await runCmd(root, ["git", "diff", ...DIFF_FORMAT, ...(hasHead ? ["HEAD"] : [])], { env })).stdout
   } finally {
     await fs.rm(temporary, { recursive: true, force: true })
   }
@@ -109,8 +114,8 @@ async function diffWithNewFiles(cwd: string, files: string[], hasHead: boolean):
 export async function captureWorkingDiff(cwd: string): Promise<DiffCaptureResult> {
   const hasHead = (await runCmd(cwd, ["git", "rev-parse", "--verify", "HEAD"])).code === 0
   const tracked = hasHead
-    ? await runCmd(cwd, ["git", "diff", "HEAD", "--no-color"])
-    : await runCmd(cwd, ["git", "diff", "--no-color"])
+    ? await runCmd(cwd, ["git", "diff", ...DIFF_FORMAT, "HEAD"])
+    : await runCmd(cwd, ["git", "diff", ...DIFF_FORMAT])
 
   const untracked = (
     await runCmd(cwd, ["git", "ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/"])
