@@ -20,8 +20,10 @@ import { BatonHandoffController, type HandoffDriver, type HandoffRole } from "..
 import {
   discoverTailscalePeers,
   isInsecureRemoteHttpUrl,
+  labHostProviderID,
   matchMachineQuery,
   mergeMachines,
+  modelForMachine,
   normalizeOpenAiBaseUrl,
   probeMachineEndpoints,
   readConfiguredLocalProviders,
@@ -40,6 +42,7 @@ import {
   pollLabRouterHealth,
   probeLocalEngines,
   selectActiveHost,
+  shouldKeepLabSnapshot,
   type BatonLiveStats,
   type BatonRequestRecord,
 } from "../baton/telemetry"
@@ -283,7 +286,12 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
     const activeMachine = createMemo(() => {
       const id = activeMachineId()
       if (!id) return undefined
-      return machines().find((machine) => machine.id === id)
+      const machine = machines().find((item) => item.id === id)
+      if (!machine?.sources.includes("lab-router")) return machine
+      // Name a lab box only while a role is really held to it; plain `lab` models may run on either box.
+      const held = labHostProviderID(machine.name)
+      const inUse = [state.coderModel?.providerID, state.orchestratorModel?.providerID].includes(held)
+      return inUse ? machine : undefined
     })
 
     const [transition, setTransition] = createStore<BatonTransitionState>({
@@ -370,11 +378,12 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
 
     async function refreshTelemetry() {
       const labSnapshot = await pollLabRouterHealth()
+      if (shouldKeepLabSnapshot(untrack(() => stats.labRouter), labSnapshot)) return
       const snapshot = labSnapshot.reachable ? labSnapshot : await probeLocalEngines()
       setStats("labRouter", snapshot)
       const coder = untrack(() => state.coderModel)
       if (!coder) return
-      const preferred = untrack(() => activeMachine()?.name ?? activeMachineId() ?? undefined)
+      const preferred = untrack(() => activeMachine()?.name)
       const active = selectActiveHost(snapshot, coder.modelID, preferred)
       if (active.model?.quant) {
         setStats("coder", "quant", active.model.quant)
@@ -1086,7 +1095,25 @@ export const { use: useBaton, provider: BatonProvider, context: BatonRawContext 
       let providerID = machine.providerID
       let modelID = options?.modelID
 
-      if (!providerID && bestDirect) {
+      if (isClusterProvider) {
+        const current = (role === "orchestrator" ? state.orchestratorModel : state.coderModel)?.modelID
+        providerID = labHostProviderID(machine.name)
+        modelID = modelForMachine(machine, modelID, current)
+        upsertOpenCodeRemoteProvider({
+          providerID,
+          name: `${machine.name} (lab-router)`,
+          baseURL: configuredProviders().find((item) => item.id === "lab")?.baseURL ?? machine.baseURL ?? "",
+          models: modelID ? [...machine.models, modelID] : machine.models,
+          labHost: machine.name,
+        })
+        setConfiguredProviders(readConfiguredLocalProviders())
+        // The server notices the edited config a moment later; wait for the box's models before using them.
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          await syncProviderCatalog()
+          if (availableModels().some((item) => item.providerID === providerID && item.id === modelID)) break
+          await new Promise((resolve) => setTimeout(resolve, 250))
+        }
+      } else if (!providerID && bestDirect) {
         providerID = `baton-${machine.id}`
         upsertOpenCodeRemoteProvider({
           providerID,

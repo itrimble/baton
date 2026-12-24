@@ -5,8 +5,10 @@ import path from "path"
 import { filterSlashCommands, resolveSlashCommand } from "./commands"
 import {
   isComputePeer,
+  labHostProviderID,
   matchMachineQuery,
   mergeMachines,
+  modelForMachine,
   normalizeOpenAiBaseUrl,
   parseOllamaTags,
   parseTailscaleStatus,
@@ -14,7 +16,7 @@ import {
   slugifyMachineId,
   upsertOpenCodeRemoteProvider,
 } from "./machines"
-import { parseLabRouterHealth, selectActiveHost } from "./telemetry"
+import { parseLabRouterHealth, selectActiveHost, shouldKeepLabSnapshot } from "./telemetry"
 
 const tempDirs: string[] = []
 
@@ -197,5 +199,92 @@ describe("machine merging, query matching, telemetry pinning, and opencode.json 
     expect(resolveSlashCommand("tailscale")?.name).toBe("machines")
     expect(resolveSlashCommand("remote")?.name).toBe("machines")
     expect(filterSlashCommands("/mach", 5).map((cmd) => cmd.name)).toContain("machines")
+  })
+})
+
+describe("switching between lab-router boxes", () => {
+  function labHome() {
+    const home = makeTempHome()
+    const dir = path.join(home, ".config", "opencode")
+    fs.mkdirSync(dir, { recursive: true })
+    const lab = {
+      name: "Lab",
+      settings: { baseURL: "http://127.0.0.1:18150/v1", apiKey: "lab" },
+      models: { qwen: { modelID: "qwen", limit: { context: 393216, output: 32768 } } },
+    }
+    fs.writeFileSync(path.join(dir, "opencode.json"), JSON.stringify({ providers: { lab } }), "utf8")
+    return { home, file: path.join(dir, "opencode.json"), lab }
+  }
+
+  it("gives each box its own provider that names the box and keeps the model details", () => {
+    const { home, file, lab } = labHome()
+    for (const host of ["strix1", "strix2"]) {
+      upsertOpenCodeRemoteProvider({
+        providerID: labHostProviderID(host),
+        name: host,
+        baseURL: "http://127.0.0.1:18150/v1",
+        models: ["qwen"],
+        labHost: host,
+        homeDir: home,
+      })
+    }
+    const { providers } = JSON.parse(fs.readFileSync(file, "utf8"))
+    expect(providers["lab-strix1"].headers).toEqual({ "x-lab-host": "strix1" })
+    expect(providers["lab-strix2"].headers).toEqual({ "x-lab-host": "strix2" })
+    expect(providers["lab-strix2"].models.qwen.limit.context).toBe(393216)
+    expect(providers["lab-strix2"].settings.apiKey).toBe("lab")
+    expect(providers.lab).toEqual(lab)
+  })
+
+  it("does not list the per-box providers as extra machines", () => {
+    const { home } = labHome()
+    upsertOpenCodeRemoteProvider({
+      providerID: "lab-strix2",
+      name: "strix2",
+      baseURL: "http://127.0.0.1:18150/v1",
+      models: ["qwen"],
+      labHost: "strix2",
+      homeDir: home,
+    })
+    const labRouter = parseLabRouterHealth({
+      boxes: { strix1: { online: true }, strix2: { online: true } },
+      models: [{ id: "qwen", host: "strix1" }, { id: "deepseek", host: "strix2" }],
+    })
+    const machines = mergeMachines({
+      tailscalePeers: [],
+      labRouter,
+      configuredProviders: readConfiguredLocalProviders(home),
+      customMachines: [],
+      localHostname: "mac",
+    })
+    expect(machines.map((machine) => machine.name)).toEqual(["strix1", "strix2"])
+    const [one, two] = machines
+    expect(modelForMachine(one!, undefined, "qwen")).toBe("qwen")
+    expect(modelForMachine(two!, undefined, "qwen")).toBe("deepseek")
+    expect(modelForMachine(two!, "asked", "qwen")).toBe("asked")
+  })
+
+  it("picks a loaded model over an everyday model that is not loaded on that box", () => {
+    const labRouter = parseLabRouterHealth({
+      boxes: { strix2: { online: true, daily: { model: "qwen" } } },
+      models: [{ id: "deepseek", host: "strix2" }],
+    })
+    const [two] = mergeMachines({
+      tailscalePeers: [],
+      labRouter,
+      configuredProviders: [],
+      customMachines: [],
+      localHostname: "mac",
+    })
+    expect(two!.models).toEqual(["deepseek", "qwen"])
+    expect(modelForMachine(two!, undefined, "qwen")).toBe("deepseek")
+  })
+
+  it("rides out a slow status check, but not a real outage", () => {
+    const good = parseLabRouterHealth({ boxes: { strix1: { online: true } } })
+    const missed = { ...good, reachable: false, hosts: [] }
+    expect(shouldKeepLabSnapshot(good, missed, good.fetchedAt + 5_000)).toBe(true)
+    expect(shouldKeepLabSnapshot(good, missed, good.fetchedAt + 60_000)).toBe(false)
+    expect(shouldKeepLabSnapshot(good, good, good.fetchedAt + 5_000)).toBe(false)
   })
 })

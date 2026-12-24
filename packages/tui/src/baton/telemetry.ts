@@ -576,6 +576,13 @@ export async function pollLabRouterHealth(url = defaultLabRouterHealthUrl(), tim
     .finally(() => clearTimeout(timer))
 }
 
+/** One slow answer from lab-router is not an outage: keep its last good snapshot this long before falling back. */
+export const LAB_SNAPSHOT_GRACE_MS = 30_000
+
+export function shouldKeepLabSnapshot(previous: LabRouterSnapshot, next: LabRouterSnapshot, now = Date.now()): boolean {
+  return !next.reachable && previous.reachable && previous.hosts.length > 0 && now - previous.fetchedAt < LAB_SNAPSHOT_GRACE_MS
+}
+
 export function selectActiveHost(snapshot: LabRouterSnapshot, modelID?: string, preferredHost?: string) {
   if (preferredHost) {
     const needle = preferredHost.trim().toLowerCase()

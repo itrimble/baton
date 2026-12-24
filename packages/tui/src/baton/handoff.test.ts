@@ -213,6 +213,39 @@ describe("BatonHandoffController", () => {
     expect(final.feedbackHistory).toHaveLength(2)
   })
 
+  test("a machine switch during a run applies from the next round", async () => {
+    const harness = createHarness(2)
+    const used: string[] = []
+    let orchestratorCalls = 0
+    const driver: HandoffDriver = {
+      async ensureSession(role, model) {
+        return `${role}-${model.providerID}`
+      },
+      async describeRepo() {
+        return "repo"
+      },
+      async promptAndWait(input) {
+        if (input.role === "coder") {
+          used.push(`${input.model.providerID} ${input.sessionID}`)
+          harness.sink.update({ coderModel: { providerID: "lab-strix2", modelID: "deepseek" } })
+          return "Edited"
+        }
+        orchestratorCalls += 1
+        if (orchestratorCalls === 1) return '```baton-tasks\n[{"id":"t1","title":"Task 1"}]\n```'
+        return '```baton-verdict\n{"decision":"revise","summary":"Again","feedback":"Again"}\n```'
+      },
+      async captureDiff() {
+        return { diff: "", stats: { files: 0, additions: 0, deletions: 0 } }
+      },
+      async runTests(command) {
+        return { status: "passed", command, exitCode: 0, output: "ok", updatedAt: 1 }
+      },
+    }
+    const first = harness.getState().coderModel!.providerID
+    await new BatonHandoffController(driver, harness.sink).runHandoff("Switch boxes")
+    expect(used).toEqual([`${first} coder-${first}`, "lab-strix2 coder-lab-strix2"])
+  })
+
   test("identifies cli/mcode orchestrator model", () => {
     expect(isMcodeModel(MCODE_MODEL)).toBe(true)
     expect(isMcodeModel({ providerID: "lab", modelID: "halogen-qwen4-35b-a3b" })).toBe(false)

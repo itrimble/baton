@@ -270,6 +270,10 @@ export class BatonHandoffController {
           tasks: activeTasks,
         })
 
+        // Read the coder again each round, so switching machine or model mid-run applies from the next round.
+        const coderModel = this.sink.get().coderModel ?? initial.coderModel
+        const roundSessionID = await this.driver.ensureSession("coder", coderModel)
+        this.sink.update({ coderSessionID: roundSessionID })
         const coderPrompt = buildCoderEditorPrompt(
           trimmedGoal,
           architectPlan,
@@ -278,8 +282,8 @@ export class BatonHandoffController {
         )
         await this.driver.promptAndWait({
           role: "coder",
-          sessionID: coderSessionID,
-          model: initial.coderModel,
+          sessionID: roundSessionID,
+          model: coderModel,
           text: coderPrompt,
           signal: controller.signal,
         })
