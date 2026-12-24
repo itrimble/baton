@@ -40,3 +40,14 @@ test("a line that is not part of a hunk does not stop the split", () => {
   const hunks = splitPatchHunks("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\nstray\n@@ -5 +5 @@\n-c\n+d\n")
   expect(hunks.map((hunk) => hunk.rows)).toEqual([1, 1])
 })
+
+test("text inside a changed line cannot pass for a header after another kind of line break", () => {
+  for (const br of ["\r", "\u2028", "\u2029"]) {
+    const body = `+safe${br}diff --git a/x b/x${br}@@ -1 +1 @@ hidden`
+    const patch = `--- /dev/null\n+++ b/x\n@@ -0,0 +1,2 @@\n${body}\n+last\n`
+    expect(splitPatchHunks(patch)).toEqual([{ patch }])
+    const joined = splitPatchHunks(`diff --git a/x b/x\n${patch}${added}`)
+    expect(joined.length).toBe(2)
+    expect(joined[0]!.patch).toContain(`${body}\n+last`)
+  }
+})

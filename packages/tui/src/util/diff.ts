@@ -37,12 +37,16 @@ export function splitAddedPatch(patch: string, size: number): AddedPatchChunk[] 
   })
 }
 
-/** Splits a patch into hunks that each parse on their own. A patch covering several files is split by file first. */
+/**
+ * Splits a patch into hunks that each parse on their own. A patch covering several files is split by file first.
+ * Headers count only after "\n", the parser's own line break: `^` with the m flag also matches after \r, U+2028 and
+ * U+2029, which would let text inside a changed line pass for a header and hide what follows it.
+ */
 export function splitPatchHunks(patch: string): PatchHunk[] {
-  const files = patch.split(/^(?=diff --git )/m).filter((file) => file.trim())
+  const files = patch.split(/(?<![^\n])(?=diff --git )/).filter((file) => file.trim())
   if (files.length > 1) {
     return files.flatMap((file) => {
-      const path = /^diff --git .* b\/(.*)$/m.exec(file)?.[1]
+      const path = /^diff --git [^\n]* b\/([^\n]*)/.exec(file)?.[1]
       return splitPatchHunks(file).map((hunk) => ({
         ...hunk,
         header: [path, hunk.header].filter(Boolean).join(" "),
@@ -50,7 +54,7 @@ export function splitPatchHunks(patch: string): PatchHunk[] {
     })
   }
 
-  const starts = [...patch.matchAll(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*$/gm)].map((match) => match.index)
+  const starts = [...patch.matchAll(/(?<![^\n])@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@[^\n]*/g)].map((match) => match.index)
   if (starts.length <= 1) return [{ patch }]
 
   const prefix = patch.slice(0, starts[0])
