@@ -36,6 +36,8 @@ export type ConfiguredProviderInfo = {
   name: string
   baseURL?: string
   models: string[]
+  /** Set when every request from this provider asks lab-router for one box. */
+  labHost?: string
 }
 
 export type SavedRemoteMachine = {
@@ -58,6 +60,8 @@ export type BatonMachine = {
   providerID?: string
   baseURL?: string
   models: string[]
+  /** lab-router boxes only: the models loaded on this box now. */
+  running?: string[]
   endpoints: ProbedEndpoint[]
   vramLabel?: string
   tps?: number
@@ -367,7 +371,23 @@ export async function probeMachineEndpoints(
 }
 
 function resolveOpenCodeConfigPath(homeDir?: string): string {
-  return path.join(homeDir ?? os.homedir(), ".config", "opencode", "opencode.json")
+  const isolated = homeDir ? undefined : process.env.OPENCODE_CONFIG_DIR
+  return path.join(isolated || path.join(homeDir ?? os.homedir(), ".config", "opencode"), "opencode.json")
+}
+
+/** lab-router sends a request carrying this header to the named box, or refuses it. */
+export const LAB_HOST_HEADER = "x-lab-host"
+
+export function labHostProviderID(host: string): string {
+  return `lab-${slugifyMachineId(host)}`
+}
+
+/** The model to use on `machine`: the asked-for one, else the current one if it is loaded there, else one that is. */
+export function modelForMachine(machine: BatonMachine, asked?: string, current?: string): string | undefined {
+  if (asked) return asked
+  const ready = machine.running?.length ? machine.running : machine.models
+  if (current && ready.includes(current)) return current
+  return ready[0]
 }
 
 export function readConfiguredLocalProviders(homeDir?: string): ConfiguredProviderInfo[] {
@@ -391,6 +411,7 @@ export function readConfiguredLocalProviders(homeDir?: string): ConfiguredProvid
       name: asString(rec.name) ?? id,
       baseURL,
       models,
+      labHost: asString(asRecord(rec.headers)?.[LAB_HOST_HEADER]),
     })
   }
   return list
@@ -402,6 +423,8 @@ export function upsertOpenCodeRemoteProvider(input: {
   baseURL: string
   models: string[]
   apiKey?: string
+  /** Send every request to this lab-router box. Model details are copied from the shared `lab` provider. */
+  labHost?: string
   homeDir?: string
 }): { configPath: string; providerID: string } {
   const configPath = resolveOpenCodeConfigPath(input.homeDir)
@@ -416,8 +439,9 @@ export function upsertOpenCodeRemoteProvider(input: {
   const root: Record<string, unknown> = asRecord(parsed) ? { ...(parsed as Record<string, unknown>) } : {}
 
   const existingProviders = asRecord(root.providers) ? { ...(root.providers as Record<string, unknown>) } : {}
-  const prevProvider = asRecord(existingProviders[input.providerID]) ?? {}
-  const prevModels = asRecord(prevProvider.models) ? { ...(prevProvider.models as Record<string, unknown>) } : {}
+  const labProvider = input.labHost ? asRecord(existingProviders.lab) : undefined
+  const prevProvider = { ...labProvider, ...asRecord(existingProviders[input.providerID]) }
+  const prevModels = { ...asRecord(labProvider?.models), ...asRecord(prevProvider.models) }
 
   const nextModels: Record<string, unknown> = { ...prevModels }
   for (const modelId of input.models) {
@@ -443,7 +467,9 @@ export function upsertOpenCodeRemoteProvider(input: {
     name: input.name,
     package: "@opencode/ai/providers/openai-compatible",
     settings: nextSettings,
-    discovery: { format: "openai" },
+    ...(input.labHost
+      ? { headers: { ...asRecord(prevProvider.headers), [LAB_HOST_HEADER]: input.labHost } }
+      : { discovery: { format: "openai" } }),
     models: nextModels,
   }
 
@@ -495,7 +521,7 @@ export function mergeMachines(input: {
     if (peer) matchedPeerIds.add(peer.id)
     const id = slugifyMachineId(host.name)
     const hostModels = input.labRouter.models.filter((m) => m.host === host.name).map((m) => m.id)
-    const models = uniqueStrings([host.dailyModel, ...hostModels])
+    const models = uniqueStrings([...hostModels, host.dailyModel])
     const vramLabel =
       host.gttTotalBytes && host.gttUsedBytes !== undefined
         ? `${formatBytesGiB(host.gttUsedBytes)}/${formatBytesGiB(host.gttTotalBytes)}`
@@ -513,6 +539,7 @@ export function mergeMachines(input: {
       providerID: "lab",
       baseURL: input.labRouter.url,
       models,
+      running: hostModels,
       endpoints: [],
       vramLabel,
       tps: host.tps,
@@ -541,7 +568,7 @@ export function mergeMachines(input: {
 
   // 3. Configured local & remote OpenCode providers
   for (const provider of input.configuredProviders) {
-    if (provider.id === "lab" && input.labRouter.hosts.length > 0) continue
+    if (provider.labHost || (provider.id === "lab" && input.labRouter.hosts.length > 0)) continue
     const host = hostFromUrl(provider.baseURL)
     if (!provider.baseURL) continue
     const loopback = isLoopbackHost(host)
