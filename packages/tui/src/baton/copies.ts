@@ -83,12 +83,22 @@ async function makeCopy(root: string, target: string, inside: string): Promise<P
 
 /** A project's own ignore rules can sit outside its files. Without them, private files would show up as changes. */
 async function copyIgnoreRules(root: string, target: string, git: (argv: string[]) => Promise<string>) {
+  // Going on without the rules could show private files to the reviewer, so any doubt stops here.
+  const unreadable = (cause?: unknown) => new Error("Couldn't read this project's ignore rules.", { cause })
   const exclude = await runCmd(root, ["git", "rev-parse", "--git-path", "info/exclude"])
-  if (exclude.code !== 0) throw new Error("Couldn't read this project's ignore rules.")
-  const rules = await readFile(path.resolve(root, exclude.stdout.trim()))
-  if (rules) await fs.writeFile(path.join(target, ".git", "info", "exclude"), rules)
-  const file = (await runCmd(root, ["git", "config", "--type=path", "--get", "core.excludesFile"])).stdout.trim()
-  if (file) await git(["config", "core.excludesFile", path.resolve(root, file)])
+  if (exclude.code !== 0) throw unreadable()
+  // Git follows a link here, so read what it points to.
+  const rules = await fs.readFile(path.resolve(root, exclude.stdout.trim())).catch((error: unknown) => {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return ""
+    throw unreadable(error)
+  })
+  await fs.writeFile(path.join(target, ".git", "info", "exclude"), rules)
+  // Git answers 1 when the setting isn't there.
+  const file = await runCmd(root, ["git", "config", "--type=path", "--get", "core.excludesFile"])
+  if (file.code > 1) throw unreadable()
+  const setting = file.stdout.trim()
+  // An empty setting is a real choice: it turns the user's global ignore file off.
+  if (file.code === 0) await git(["config", "core.excludesFile", setting && path.resolve(root, setting)])
 }
 
 /** Bring the copies' changes into the project. Changes are uncommitted, like a coder working in place. */

@@ -134,6 +134,23 @@ describe("project copies", () => {
     expect(await read(root, "local.txt")).toBe("secret\n")
   })
 
+  test("follows a linked ignore file, and stops when the rules can't be read", async () => {
+    const { root, open } = await setup({ "a.txt": "one\n" })
+    const exclude = path.join(root, ".git/info/exclude")
+    await write(root, { "../rules": "private.txt\n", "private.txt": "secret\n" })
+    await fs.rm(exclude, { force: true })
+    await fs.symlink(path.join(root, "../rules"), exclude)
+    const { copies } = await open()
+    await write(copies[0]!.root, { "private.txt": "changed\n" })
+    expect((await captureWorkingDiff(copies[0]!.directory, copies[0]!.base)).stats.files).toBe(0)
+
+    await fs.rm(exclude)
+    await fs.mkdir(exclude)
+    await expect(open()).rejects.toThrow("ignore rules")
+    await fs.rmdir(exclude)
+    await open()
+  })
+
   test("combines two copies and names the files that clash", async () => {
     const lines = Array.from({ length: 20 }, (_, index) => `line ${index}`)
     const edit = (at: number, text: string) => lines.map((line, index) => (index === at ? text : line)).join("\n")
