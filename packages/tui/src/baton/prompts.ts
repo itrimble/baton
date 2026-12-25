@@ -1,6 +1,7 @@
 import { tidyFeedback } from "./feedback"
+import type { LaneID, PairVersion } from "./pair"
 import { MAX_MILESTONES, type BatonMilestone, type BatonProject, type ProjectAudit } from "./project"
-import { fitReviewDiff } from "./review-diff"
+import { fitReviewDiff, MAX_REVIEW_DIFF_CHARS } from "./review-diff"
 import type { BatonSharedState, BatonTask, BatonTaskStatus, BatonVerdict, BatonVerdictDecision } from "./types"
 
 const MAX_TEST_OUTPUT_CHARS = 6_000
@@ -26,7 +27,7 @@ function formatTaskList(tasks: readonly BatonTask[]): string {
             : task.status === "failed"
               ? "[!]"
               : "[ ]"
-      return `- ${marker} (${task.id}) ${task.title}${task.notes ? ` — ${task.notes}` : ""}`
+      return `- ${marker} (${task.id}) ${task.coder ? `[coder ${task.coder}] ` : ""}${task.title}${task.notes ? ` — ${task.notes}` : ""}`
     })
     .join("\n")
 }
@@ -38,7 +39,7 @@ function formatTaskList(tasks: readonly BatonTask[]): string {
 export function buildArchitectPlanPrompt(
   goal: string,
   repoContext: string,
-  options: { offerMilestones?: boolean; lastFeedback?: string } = {},
+  options: { offerMilestones?: boolean; lastFeedback?: string; share?: boolean } = {},
 ): string {
   return [
     "You are the **Cloud Orchestrator (Architect)** in Baton's Architect/Editor workflow.",
@@ -74,8 +75,16 @@ export function buildArchitectPlanPrompt(
     "2. Write a concise, unambiguous implementation plan describing exact files to change, intended behavior, boundary cases, and checks to preserve.",
     "3. End your reply with a fenced `<baton-tasks>` JSON block listing 1 to 6 concrete tasks for the Local Coder:",
     "```baton-tasks",
-    '[{"id":"t1","title":"Short imperative task"}]',
+    options.share
+      ? '[{"id":"t1","title":"Short imperative task","coder":"a"},{"id":"t2","title":"Short imperative task","coder":"b"}]'
+      : '[{"id":"t1","title":"Short imperative task"}]',
     "```",
+    ...(options.share
+      ? [
+          "4. Two coders, `a` and `b`, will work at the same time in separate copies of the project, and Baton combines the results. Give every task a `coder` and split the work evenly.",
+          "Tasks that edit the same file or need each other's result must go to the same coder. Agree any names, file formats and function signatures the two halves share in your plan, because the coders can't see each other's work. If the job doesn't split cleanly, give everything to `a`.",
+        ]
+      : []),
   ].join("\n")
 }
 
@@ -88,7 +97,9 @@ export function buildCoderEditorPrompt(
   architectPlan: string,
   state: Pick<BatonSharedState, "round" | "maxRounds" | "tasks" | "testStatus">,
   feedback?: string,
+  lane?: LaneID,
 ): string {
+  const others = lane ? state.tasks.filter((task) => task.coder && task.coder !== lane) : []
   const parts = [
     `You are the **Local Coder (Editor)** in Baton's Architect/Editor workflow (Round ${state.round} of ${state.maxRounds}).`,
     "Your job is to implement the Architect's plan cleanly in the workspace using your editing tools. Keep changes minimal and strictly aligned with the plan.",
@@ -100,8 +111,17 @@ export function buildCoderEditorPrompt(
     architectPlan.trim() || "(follow the user goal above)",
     "",
     "### Task Queue",
-    formatTaskList(state.tasks),
+    formatTaskList(state.tasks.filter((task) => !others.includes(task))),
   ]
+
+  if (others.length > 0) {
+    parts.push(
+      "",
+      "### Another Coder Is Doing These",
+      "They work at the same time in a separate copy, and Baton combines both. Don't do these tasks or edit their files. Rely only on what the plan says about them:",
+      formatTaskList(others),
+    )
+  }
 
   if (feedback?.trim()) {
     parts.push("", "### Orchestrator Review Feedback to Address", feedback.trim())
@@ -170,6 +190,46 @@ export function buildArchitectReviewPrompt(
     "`feedback` is for `revise`: a numbered list, one fix per line separated by \\n, with file names and code in backticks. Leave it empty when you approve.",
     "`next` is the single most useful next step for this project, written as a plain-language instruction under 200 characters. Do not repeat finished work.",
   ].join("\n")
+}
+
+/** Two versions of the same job: which one should the project keep? */
+export function buildPairPickPrompt(goal: string, versions: readonly PairVersion[]): string {
+  const limit = Math.floor(MAX_REVIEW_DIFF_CHARS / Math.max(1, versions.length))
+  return [
+    "You are the **Cloud Orchestrator (Reviewer)**. Two coders did the same job, each in a separate copy of the project. Pick the version to keep. It gets a full review afterwards, so only choose here.",
+    "Do NOT edit files. The project folder holds neither version yet, so judge by the diffs.",
+    "",
+    "### User Goal",
+    goal.trim(),
+    ...versions.flatMap((version) => {
+      const diff = fitReviewDiff(version.diff, limit)
+      const test = version.test
+      return [
+        "",
+        `### Version ${version.lane}`,
+        `Checks: ${test?.command ? `${test.status.toUpperCase()} (\`${test.command}\`)` : "none"}. ${version.stats.files} files, +${version.stats.additions} -${version.stats.deletions}.`,
+        ...(test?.status === "failed" ? ["```", truncateBlock(test.output, 4_000, "check output"), "```"] : []),
+        "```diff",
+        diff.diff,
+        "```",
+        ...(diff.cutFiles.length > 0 ? [`Cut short: ${diff.cutFiles.join(", ")}`] : []),
+      ]
+    }),
+    "",
+    "### Instructions",
+    "Prefer the version that does more of what was asked, correctly. Then prefer the simpler one. A longer diff is not better. End your reply with a fenced `<baton-pick>` JSON block:",
+    "```baton-pick",
+    '{"winner":"a","reason":"One short sentence on why it is better"}',
+    "```",
+  ].join("\n")
+}
+
+export function parsePick(text: string): { winner: LaneID; reason: string } | undefined {
+  const block = parseJsonBlock(text, "baton-pick")
+  if (!block || typeof block !== "object" || !("winner" in block)) return undefined
+  const winner = String(block.winner).trim().toLowerCase()
+  if (winner !== "a" && winner !== "b") return undefined
+  return { winner, reason: "reason" in block && typeof block.reason === "string" ? cleanLine(block.reason, 200) : "" }
 }
 
 /** The final check: is everything the project asked for there? Only files the last check wrote can still be uncommitted. */
@@ -293,7 +353,8 @@ function normalizeTaskItem(item: unknown, index: number): BatonTask | undefined 
       ? (record.status as BatonTaskStatus)
       : "pending"
   const notes = typeof record.notes === "string" && record.notes.trim() ? record.notes.trim() : undefined
-  return notes ? { id, title, status, notes } : { id, title, status }
+  const coder = record.coder === "a" || record.coder === "b" ? record.coder : undefined
+  return { id, title, status, ...(notes ? { notes } : {}), ...(coder ? { coder } : {}) }
 }
 
 /**

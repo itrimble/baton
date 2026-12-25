@@ -1,3 +1,4 @@
+import { rename } from "fs/promises"
 import { createEffect, createMemo, createSignal, onCleanup, untrack, useContext } from "solid-js"
 import { createStore } from "solid-js/store"
 import path from "path"
@@ -73,6 +74,9 @@ import {
   type ProjectSave,
 } from "../baton/project"
 import { withRetry } from "../baton/retry"
+import { isAlive, landCopies, makeCopies, removeCopies, type ProjectCopy } from "../baton/copies"
+import type { BatonPair, LaneID, PairDriver, PairMode } from "../baton/pair"
+import { useTuiPaths } from "./runtime"
 import { useAttention } from "./attention"
 
 export type BatonTransitionState = {
@@ -108,6 +112,8 @@ type PersistedBatonRun = {
 type PersistedBatonConfig = {
   orchestratorModel?: ModelSelection | null
   coderModel?: ModelSelection | null
+  /** The second coder, when two work on each job. */
+  pair?: BatonPair | null
   testCommand?: string
   maxRounds?: number
   activeMachineId?: string | null
@@ -127,6 +133,9 @@ type PersistedProject = {
   /** The files as they were when the current step began, so a crash doesn't make the coder's edits look like yours. */
   baseline?: FileMarks
 }
+
+/** The second coder is picked like the first, but never replaces it. */
+export type MachineRole = HandoffRole | "second"
 
 const DEFAULT_PROJECT_ROUNDS = 40
 
@@ -165,15 +174,6 @@ function parseEnvModel(value: string | undefined): ModelSelection | null {
   return {
     providerID: trimmed.slice(0, slash),
     modelID: trimmed.slice(slash + 1),
-  }
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "EPERM"
   }
 }
 
@@ -224,6 +224,7 @@ export const {
     const dialog = useDialog()
     const toast = useToast()
     const attention = useAttention()
+    const paths = useTuiPaths()
 
     const [persisted, writePersisted] = storage.store<PersistedBatonConfig>("baton", {
       initial: {
@@ -292,6 +293,7 @@ export const {
           : undefined,
       orchestratorModel: envOrchestrator ?? persisted.orchestratorModel ?? null,
       coderModel: envCoder ?? persisted.coderModel ?? null,
+      pair: persisted.pair ? { ...persisted.pair } : undefined,
       maxRounds: persisted.maxRounds && persisted.maxRounds >= 1 ? persisted.maxRounds : 3,
       testStatus: {
         ...initial.testStatus,
@@ -361,7 +363,8 @@ export const {
     })
 
     function activeBatonSessionIDs(extra?: string): string[] {
-      const ids = [state.orchestratorSessionID, state.coderSessionID, extra]
+      const lanes = state.pairRun?.lanes.map((lane) => lane.sessionID) ?? []
+      const ids = [state.orchestratorSessionID, state.coderSessionID, ...lanes, extra]
       return [...new Set(ids.filter((id): id is string => Boolean(id && !id.startsWith("cli:"))))]
     }
 
@@ -609,7 +612,7 @@ export const {
 
     function roleForSession(sessionID: string): HandoffRole | undefined {
       if (sessionID === state.orchestratorSessionID) return "orchestrator"
-      if (sessionID === state.coderSessionID) return "coder"
+      if (sessionID === state.coderSessionID || sessionID === state.pairRun?.lanes[0]?.sessionID) return "coder"
       return undefined
     }
 
@@ -678,7 +681,20 @@ export const {
         const rec = stepTimings.get(evt.data.sessionID)
         stepTimings.delete(evt.data.sessionID)
         const role = rec?.role ?? roleForSession(evt.data.sessionID)
-        if (!role) return
+        if (!role) {
+          // The second coder has no readout of its own, but its tokens still count.
+          if (evt.data.sessionID === state.pairRun?.lanes[1]?.sessionID)
+            setStats("sessionTotals", {
+              turns: stats.sessionTotals.turns + 1,
+              inputTokens: stats.sessionTotals.inputTokens + evt.data.tokens.input,
+              outputTokens: stats.sessionTotals.outputTokens + evt.data.tokens.output,
+              reasoningTokens: stats.sessionTotals.reasoningTokens + evt.data.tokens.reasoning,
+              cacheReadTokens: stats.sessionTotals.cacheReadTokens + evt.data.tokens.cache.read,
+              cacheWriteTokens: stats.sessionTotals.cacheWriteTokens + evt.data.tokens.cache.write,
+              costUsd: stats.sessionTotals.costUsd + evt.data.cost,
+            })
+          return
+        }
         const now = evt.created || Date.now()
         const outputTokens = evt.data.tokens.output + evt.data.tokens.reasoning
         const inputTokens = evt.data.tokens.input
@@ -797,12 +813,14 @@ export const {
       saving: Promise.resolve(),
       /** The files as they were when the reviewer was asked, so later changes don't count as reviewed. */
       reviewed: undefined as FileMarks | undefined,
+      /** The files as they were before Baton changed any. */
+      before: undefined as FileMarks | undefined,
       /** Left over from a step that never finished because Baton closed. */
       baseline: interrupted ? savedProject?.baseline : undefined,
       files: persisted.unsaved?.directory === initialDir ? { ...persisted.unsaved.files } : ({} as FileMarks),
     }
 
-    const driver: HandoffDriver = {
+    const driver = {
       async ensureSession(role: HandoffRole, model: ModelSelection): Promise<string> {
         if (isCliHarnessModel(model)) {
           return `cli:${model.modelID}`
@@ -848,19 +866,39 @@ export const {
         return created.id
       },
 
-      async promptAndWait(input) {
+      async promptAndWait(
+        input: Parameters<HandoffDriver["promptAndWait"]>[0] & { lane?: LaneID; directory?: string },
+      ) {
         if (tracking.active && !input.retrying)
           tracking.reviewed =
             input.role === "orchestrator" ? await markFiles(workingDirectory()).catch(() => undefined) : undefined
         const cliHarness = getCliHarnessId(input.model)
         if (cliHarness) {
           const isOrch = input.role === "orchestrator"
-          const getCliMessages = () => (isOrch ? state.orchestratorCliMessages : state.coderCliMessages)
-          const setCliBusy = (val: boolean) => setState(isOrch ? "orchestratorCliBusy" : "coderCliBusy", val)
-          const appendCliMessages = (items: BatonCliMessage[]) =>
-            setState(isOrch ? "orchestratorCliMessages" : "coderCliMessages", [...getCliMessages(), ...items])
-          const patchCliMessage = (idx: number, patch: Partial<BatonCliMessage>) =>
+          const lane = input.lane
+          const laneIndex = lane === "b" ? 1 : 0
+          const getCliMessages = () =>
+            lane
+              ? (state.pairRun?.lanes[laneIndex]?.cliMessages ?? [])
+              : isOrch
+                ? state.orchestratorCliMessages
+                : state.coderCliMessages
+          const setCliBusy = (val: boolean) => {
+            if (!lane) setState(isOrch ? "orchestratorCliBusy" : "coderCliBusy", val)
+          }
+          const appendCliMessages = (items: BatonCliMessage[]) => {
+            const next = [...getCliMessages(), ...items]
+            if (lane) return void (state.pairRun && setState("pairRun", "lanes", laneIndex, "cliMessages", next))
+            setState(isOrch ? "orchestratorCliMessages" : "coderCliMessages", next)
+          }
+          const patchCliMessage = (idx: number, patch: Partial<BatonCliMessage>) => {
+            if (lane) return void (state.pairRun && setState("pairRun", "lanes", laneIndex, "cliMessages", idx, patch))
             setState(isOrch ? "orchestratorCliMessages" : "coderCliMessages", idx, patch)
+          }
+          // The readout has room for one coder. With two, it follows the first.
+          const setRoleStats = (patch: Partial<BatonLiveStats["coder"]>) => {
+            if (lane !== "b") setStats(input.role, patch)
+          }
 
           const userMsg: BatonCliMessage = {
             id: `cli-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -886,7 +924,7 @@ export const {
             const execResult = await runCliHarnessExec({
               harness: cliHarness,
               role: input.role,
-              cwd: workingDirectory(),
+              cwd: input.directory ?? workingDirectory(),
               prompt: input.text,
               signal: input.signal,
               onChunk: (accumulated) => {
@@ -894,7 +932,7 @@ export const {
                 if (!firstTokenAt && accumulated.length > 0) {
                   firstTokenAt = now
                   firstChars = accumulated.length
-                  setStats(input.role, "ttftMs", Math.max(1, firstTokenAt - startedAt))
+                  setRoleStats({ ttftMs: Math.max(1, firstTokenAt - startedAt) })
                 }
                 if (firstTokenAt) {
                   const estTokens = Math.max(1, Math.round(accumulated.length / 4))
@@ -903,9 +941,9 @@ export const {
                     firstChars,
                     streamMs: now - firstTokenAt,
                   })
-                  setStats(input.role, "evalTps", liveTps)
-                  setStats(input.role, "outputTokens", estTokens)
-                  setStats(input.role, "updatedAt", now)
+                  setRoleStats({ evalTps: liveTps })
+                  setRoleStats({ outputTokens: estTokens })
+                  setRoleStats({ updatedAt: now })
                   if (liveTps && now - lastSampleAt >= 700) {
                     lastSampleAt = now
                     pushTpsSample(input.role, liveTps)
@@ -934,7 +972,7 @@ export const {
                 : 0
             const evalTps = reportedMs > 0 ? (outTokens * 1000) / reportedMs : streamTps
             const prefillTps = evalTps && ttftMs && inTokens > 0 ? (inTokens * 1000) / ttftMs : undefined
-            setStats(input.role, {
+            setRoleStats({
               evalTps,
               prefillTps,
               ttftMs,
@@ -1037,16 +1075,101 @@ export const {
         if (sessionID.startsWith("cli:")) return
         await client.api.session.interrupt({ sessionID }).catch(() => {})
       },
+    } satisfies HandoffDriver
+
+    function createPairDriver(): PairDriver {
+      const open = { root: "", folder: "", copies: {} as Partial<Record<LaneID, ProjectCopy>> }
+      const copyFor = (lane: LaneID) => {
+        const copy = open.copies[lane]
+        if (!copy) throw new Error("The coder's copy of the project is missing.")
+        return copy
+      }
+      const laneIndex = (lane: LaneID) => (lane === "b" ? 1 : 0)
+      return {
+        async open() {
+          const made = await makeCopies(workingDirectory(), paths.state, ["a", "b"])
+          open.root = made.root
+          open.folder = made.folder
+          open.copies = { a: made.copies[0], b: made.copies[1] }
+        },
+        async code({ lane, model, text, signal }) {
+          const copy = copyFor(lane)
+          const sessionID = await createLaneSession(lane, model, copy.directory)
+          if (signal.aborted) throw new Error("Aborted")
+          const stop = () => void driver.abortSession(sessionID)
+          signal.addEventListener("abort", stop, { once: true })
+          const poll = setInterval(() => {
+            void captureWorkingDiff(copy.directory, copy.base).then(
+              ({ stats }) => state.pairRun?.active && setState("pairRun", "lanes", laneIndex(lane), "stats", stats),
+              () => {},
+            )
+          }, 5_000)
+          try {
+            await driver.promptAndWait({
+              role: "coder",
+              sessionID,
+              model,
+              text,
+              signal,
+              lane,
+              directory: copy.directory,
+            })
+          } finally {
+            clearInterval(poll)
+            signal.removeEventListener("abort", stop)
+          }
+        },
+        diff: (lane) => captureWorkingDiff(copyFor(lane).directory, copyFor(lane).base),
+        check: (lane, command, signal) => runTestCommand(copyFor(lane).directory, command, signal),
+        async land(lanes) {
+          // What lands now hasn't been reviewed yet, so the marks from the last question don't cover it.
+          tracking.reviewed = undefined
+          // The coders worked in copies, so anything that changed here until now is the user's.
+          tracking.before = await markFiles(workingDirectory()).catch(() => undefined)
+          if (projectRun.abort) await rememberProject({ baseline: tracking.before })
+          return landCopies(open.root, lanes.map(copyFor))
+        },
+        async close(options) {
+          const folder = open.folder
+          open.copies = {}
+          open.folder = ""
+          if (!folder) return undefined
+          if (!options?.keep) return void (await removeCopies(folder))
+          // Under another name, so the next job doesn't clear it away.
+          const kept = `${folder}-kept-${Date.now()}`
+          await rename(folder, kept)
+          return kept
+        },
+      }
     }
 
-    const controller = new BatonHandoffController(driver, {
-      get: () => state,
-      update: (patch) => {
-        for (const [key, value] of Object.entries(patch)) {
-          setState(key as keyof BatonSharedState, value as never)
-        }
+    async function createLaneSession(lane: LaneID, model: ModelSelection, directory: string): Promise<string> {
+      const index = lane === "b" ? 1 : 0
+      if (isCliHarnessModel(model)) return `cli:${model.modelID}`
+      const agents = data.location.agent.list(location.ref) ?? []
+      const created = data.session.create({
+        title: `Baton · Coder ${lane.toUpperCase()}`,
+        location: { directory },
+        agent: agents.find((agent) => agent.id === "build")?.id ?? agents[0]?.id,
+        model: { providerID: model.providerID, id: model.modelID },
+      })
+      setState("pairRun", "lanes", index, "sessionID", created.id)
+      sessionTabs.retain("baton", activeBatonSessionIDs(created.id))
+      await created.request
+      return created.id
+    }
+
+    const controller = new BatonHandoffController(
+      { ...driver, pair: createPairDriver() },
+      {
+        get: () => state,
+        update: (patch) => {
+          for (const [key, value] of Object.entries(patch)) {
+            setState(key as keyof BatonSharedState, value as never)
+          }
+        },
       },
-    })
+    )
 
     // Refresh initial working tree diff on startup.
     void controller.refreshDiff().catch(() => {})
@@ -1105,7 +1228,21 @@ export const {
       ])
     }
 
-    function selectModelForRole(role: HandoffRole, model: ModelSelection) {
+    // What the second coder is being picked for.
+    const pairChoice: { mode: PairMode } = { mode: state.pair?.mode ?? "compare" }
+
+    function setPair(pair: BatonPair | undefined) {
+      setState({ pair })
+      void updatePersisted((draft) => {
+        draft.pair = pair ?? null
+      }).catch(() => {})
+    }
+
+    function selectModelForRole(role: MachineRole, model: ModelSelection) {
+      if (role === "second") {
+        setPair({ mode: pairChoice.mode, model })
+        return
+      }
       if (role === "orchestrator") {
         setOrchestratorModel(model)
         return
@@ -1195,7 +1332,7 @@ export const {
 
     async function switchMachine(
       target: BatonMachine | string,
-      options?: { role?: HandoffRole; modelID?: string },
+      options?: { role?: MachineRole; modelID?: string },
     ): Promise<{ ok: boolean; message: string }> {
       const role = options?.role ?? "coder"
       let machine = typeof target === "string" ? matchMachineQuery(machines(), target) : target
@@ -1215,10 +1352,12 @@ export const {
         return { ok: false, message: msg }
       }
 
-      setActiveMachineId(machine.id)
-      void updatePersisted((draft) => {
-        draft.activeMachineId = machine.id
-      }).catch(() => {})
+      if (role !== "second") {
+        setActiveMachineId(machine.id)
+        void updatePersisted((draft) => {
+          draft.activeMachineId = machine.id
+        }).catch(() => {})
+      }
 
       let endpoints = machine.endpoints
       const isClusterProvider = machine.sources.includes("lab-router") && machine.providerID === "lab"
@@ -1233,7 +1372,9 @@ export const {
       let modelID = options?.modelID
 
       if (isClusterProvider) {
-        const current = (role === "orchestrator" ? state.orchestratorModel : state.coderModel)?.modelID
+        const current = (
+          role === "orchestrator" ? state.orchestratorModel : role === "second" ? state.pair?.model : state.coderModel
+        )?.modelID
         providerID = labHostProviderID(machine.name)
         modelID = modelForMachine(machine, modelID, current)
         upsertOpenCodeRemoteProvider({
@@ -1290,7 +1431,8 @@ export const {
           role === "orchestrator" ? "to-orch" : "to-coder",
           2400,
         )
-        const msg = `Switched ${role === "orchestrator" ? "Orchestrator" : "Coder"} to ${machine.name} (${providerID}/${modelID})`
+        const who = role === "orchestrator" ? "Orchestrator" : role === "second" ? "Second coder" : "Coder"
+        const msg = `Switched ${who} to ${machine.name} (${providerID}/${modelID})`
         toast.show({ variant: "success", message: msg })
         return { ok: true, message: msg }
       }
@@ -1303,20 +1445,25 @@ export const {
       return { ok: false, message: msg }
     }
 
-    function openModelPicker(role: HandoffRole) {
+    function openModelPicker(role: MachineRole) {
       dialog.replace(() => (
         <DialogBatonModel
           role={role}
-          current={role === "orchestrator" ? state.orchestratorModel : state.coderModel}
+          current={
+            role === "orchestrator"
+              ? state.orchestratorModel
+              : role === "second"
+                ? (state.pair?.model ?? null)
+                : state.coderModel
+          }
           onOpenMachines={(): void => {
             dialog.replace(() => <DialogBatonMachines baton={api} role={role} />)
           }}
           onSelect={(model) => {
-            if (role === "orchestrator") setOrchestratorModel(model)
-            else setCoderModel(model)
+            selectModelForRole(role, model)
             toast.show({
               variant: "success",
-              message: `${role === "orchestrator" ? "Orchestrator" : "Coder"} set to ${model.providerID}/${model.modelID}`,
+              message: `${role === "orchestrator" ? "Orchestrator" : role === "second" ? "Second coder" : "Coder"} set to ${model.providerID}/${model.modelID}`,
             })
           }}
         />
@@ -1345,16 +1492,17 @@ export const {
       tracking.active = true
       const directory = workingDirectory()
       await tracking.saving
-      const before = tracking.baseline ?? (await markFiles(directory).catch(() => undefined))
+      tracking.before = tracking.baseline ?? (await markFiles(directory).catch(() => undefined))
       tracking.baseline = undefined
       tracking.reviewed = undefined
-      if (projectRun.abort) await rememberProject({ baseline: before })
+      if (projectRun.abort) await rememberProject({ baseline: tracking.before })
       try {
         await work()
       } finally {
         // When Baton closes mid-project, the saved baseline has to survive so the next window can finish this step.
         if (!(projectRun.closing && projectRun.abort)) {
           const after = tracking.reviewed ?? (await markFiles(directory).catch(() => undefined))
+          const before = tracking.before
           await rememberUnsaved(before && after ? trackChanges(tracking.files, before, after) : {})
           if (projectRun.abort) await rememberProject({ baseline: undefined })
         }
@@ -1558,6 +1706,7 @@ export const {
         orchestratorModel: state.orchestratorModel,
         coderModel: state.coderModel,
         maxRounds: state.maxRounds,
+        pair: state.pair,
         orchestratorCliMessages: [],
         orchestratorCliBusy: false,
         coderCliMessages: [],
@@ -1592,7 +1741,7 @@ export const {
       switchMachine,
       addCustomMachine,
       removeCustomMachine,
-      openMachinePicker(role: HandoffRole = "coder"): void {
+      openMachinePicker(role: MachineRole = "coder"): void {
         dialog.replace(() => <DialogBatonMachines baton={api} role={role} />)
       },
       syncSkills: () => data.location.skill.sync(location.ref).catch(() => {}),
@@ -1600,6 +1749,34 @@ export const {
       setCoderModel,
       setTestCommand,
       setMaxRounds,
+      /** `/compare` and `/share`: pick a second coder, change how the two work, or go back to one. */
+      usePair(mode: PairMode, arg = "") {
+        const choice = arg.trim().toLowerCase()
+        if (["off", "none", "stop", "single"].includes(choice)) {
+          setPair(undefined)
+          toast.show({ variant: "info", message: "Back to one coder." })
+          return
+        }
+        pairChoice.mode = mode
+        if (!choice && state.pair && state.pair.mode !== mode) {
+          setPair({ ...state.pair, mode })
+          toast.show({
+            variant: "success",
+            message:
+              mode === "compare"
+                ? "Both coders get every job. The better one is kept."
+                : "The two coders split each job.",
+          })
+          return
+        }
+        if (choice === "model" || choice === "models") return api.openModelPicker("second")
+        if (choice) return void switchMachine(arg.trim(), { role: "second" })
+        api.openMachinePicker("second")
+      },
+      finishPair() {
+        if (controller.finishPair()) return
+        toast.show({ variant: "info", message: "Neither coder has finished yet." })
+      },
       openModelPicker,
       resetWorkspace,
       async runHandoff(goal: string) {

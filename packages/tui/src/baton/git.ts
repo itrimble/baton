@@ -27,7 +27,7 @@ export function buildShellCommand(command: string, platform: NodeJS.Platform = p
   return ["sh", "-lc", command]
 }
 
-async function runCmd(
+export async function runCmd(
   cwd: string,
   argv: string[],
   options: { env?: Record<string, string>; stdin?: string } = {},
@@ -84,7 +84,7 @@ function withholdSecrets(diff: string): string {
 }
 
 /** Diff new files along with the rest, using a throwaway copy of the index so your own staging is untouched. */
-async function diffWithNewFiles(cwd: string, files: string[], hasHead: boolean): Promise<string> {
+async function diffWithNewFiles(cwd: string, files: string[], base: string | undefined): Promise<string> {
   const root = (await runCmd(cwd, ["git", "rev-parse", "--show-toplevel"])).stdout.trim()
   const index = path.resolve(root, (await runCmd(root, ["git", "rev-parse", "--git-path", "index"])).stdout.trim())
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "baton-index-"))
@@ -105,16 +105,17 @@ async function diffWithNewFiles(cwd: string, files: string[], hasHead: boolean):
       "--pathspec-file-nul",
     ]
     await runCmd(root, add, { env, stdin: files.join("\0") })
-    return (await runCmd(root, ["git", "diff", ...DIFF_FORMAT, ...(hasHead ? ["HEAD"] : [])], { env })).stdout
+    return (await runCmd(root, ["git", "diff", ...DIFF_FORMAT, ...(base ? [base] : [])], { env })).stdout
   } finally {
     await fs.rm(temporary, { recursive: true, force: true })
   }
 }
 
-export async function captureWorkingDiff(cwd: string): Promise<DiffCaptureResult> {
-  const hasHead = (await runCmd(cwd, ["git", "rev-parse", "--verify", "HEAD"])).code === 0
+/** What changed since `base`, which is the last commit unless given. */
+export async function captureWorkingDiff(cwd: string, base = "HEAD"): Promise<DiffCaptureResult> {
+  const hasHead = (await runCmd(cwd, ["git", "rev-parse", "--verify", base])).code === 0
   const tracked = hasHead
-    ? await runCmd(cwd, ["git", "diff", ...DIFF_FORMAT, "HEAD"])
+    ? await runCmd(cwd, ["git", "diff", ...DIFF_FORMAT, base])
     : await runCmd(cwd, ["git", "diff", ...DIFF_FORMAT])
 
   const untracked = (
@@ -123,7 +124,7 @@ export async function captureWorkingDiff(cwd: string): Promise<DiffCaptureResult
     .split("\0")
     .filter((file) => file && !file.endsWith("/"))
     .slice(0, MAX_NEW_FILES)
-  const diff = withholdSecrets(untracked.length > 0 ? await diffWithNewFiles(cwd, untracked, hasHead) : tracked.stdout)
+  const diff = withholdSecrets(untracked.length > 0 ? await diffWithNewFiles(cwd, untracked, hasHead ? base : undefined) : tracked.stdout)
 
   return {
     diff,

@@ -50,6 +50,26 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
     category: "Subscriptions & Models",
   },
   {
+    name: "compare",
+    usage: "/compare [host|model|off]",
+    description: "Give two coders the same job and keep the better result",
+    aliases: ["versus", "vs"],
+    category: "Subscriptions & Models",
+  },
+  {
+    name: "share",
+    usage: "/share [host|model|off]",
+    description: "Split each job between two coders",
+    aliases: ["duo"],
+    category: "Subscriptions & Models",
+  },
+  {
+    name: "finish",
+    usage: "/finish",
+    description: "Stop waiting for the slower of two coders",
+    category: "Relay & Actions",
+  },
+  {
     name: "stats",
     usage: "/stats [drawer]",
     description: "Open live eval t/s, prefill, TTFT, KV & VRAM telemetry",

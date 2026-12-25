@@ -57,6 +57,7 @@ import {
   formatModel,
 } from "./feeds"
 import { BatonHeader } from "./header"
+import { BatonPairPane, pairTitle } from "./pair"
 
 type InputMode = "handoff" | "orchestrator" | "coder"
 
@@ -314,9 +315,11 @@ export function BatonWorkspace() {
           data.session.status(baton.state.orchestratorSessionID) === "running",
       ),
   )
+  const showPair = createMemo(() => baton.state.pairRun?.active === true)
   const coderBusy = createMemo(
     () =>
       baton.state.coderCliBusy ||
+      Boolean(showPair() && baton.state.pairRun?.lanes.some((lane) => lane.status === "coding")) ||
       Boolean(
         baton.state.coderSessionID &&
           !baton.state.coderSessionID.startsWith("cli:") &&
@@ -358,9 +361,10 @@ export function BatonWorkspace() {
   })
 
   const pendingPermission = createMemo(() => {
-    const id = baton.state.coderSessionID
-    if (!id) return undefined
-    return data.session.permission.list(id)?.[0]
+    const lanes = showPair() ? baton.state.pairRun!.lanes.map((lane) => lane.sessionID) : []
+    return [baton.state.coderSessionID, ...lanes]
+      .flatMap((id) => (id ? (data.session.permission.list(id) ?? []) : []))
+      .at(0)
   })
 
   function focusInput() {
@@ -562,6 +566,18 @@ export function BatonWorkspace() {
         toast.show({ variant: "info", message: `Max rounds set to ${baton.state.maxRounds}` })
         return
       }
+      case "compare":
+      case "versus":
+      case "vs":
+        baton.usePair("compare", arg)
+        return
+      case "share":
+      case "duo":
+        baton.usePair("share", arg)
+        return
+      case "finish":
+        baton.finishPair()
+        return
       case "continue":
       case "resume":
         void baton.continueProject()
@@ -1457,7 +1473,7 @@ export function BatonWorkspace() {
             >
               <box flexShrink={0} flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
                 <text fg={coderAccent()} attributes={TextAttributes.BOLD} wrapMode="none" flexShrink={1}>
-                  {`${providerIcon(baton.state.coderModel ?? undefined)} LOCAL CODER · ${formatModel(baton.state.coderModel, Math.max(16, Math.floor(dimensions().width / 4) - 10))}`}
+                  {`${providerIcon(baton.state.coderModel ?? undefined)} ${showPair() ? pairTitle(baton.state.pairRun!.mode) : `LOCAL CODER · ${formatModel(baton.state.coderModel, Math.max(16, Math.floor(dimensions().width / 4) - 10))}`}`}
                 </text>
                 <box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
                   <Show when={coderAway()}>
@@ -1486,6 +1502,21 @@ export function BatonWorkspace() {
                   </Show>
                 </box>
               </box>
+              <Show when={showPair()}>
+                <BatonPairPane
+                  baton={baton}
+                  nowMs={nowMs}
+                  accentColor={coderAccent}
+                  orchestratorAccent={orchestratorAccent}
+                  showThinking={showThinking}
+                  showCode={showCode}
+                  onToggleThinking={() => setShowThinking((v) => !v)}
+                  onOpenDiff={openDiffDrawer}
+                  scrollRef={(box) => (coderScroll = box)}
+                  onScrollFocus={() => setScrollPane("coder")}
+                />
+              </Show>
+              <Show when={!showPair()}>
               <Show
                 when={!useCliCoder()}
                 fallback={
@@ -1517,6 +1548,7 @@ export function BatonWorkspace() {
                   onScrollFocus={() => setScrollPane("coder")}
                   onAwayChange={setCoderAway}
                 />
+              </Show>
               </Show>
             </box>
           </Show>
@@ -1569,7 +1601,7 @@ export function BatonWorkspace() {
           {`${NF.spark} Approved. ${baton.state.saveNote ?? "/keep commits the changes."}`}
         </text>
       </Show>
-      <Show when={outcome() === "decide" && !(baton.state.project && baton.state.diffStats.files === 0)}>
+      <Show when={outcome() === "decide" && !(showPair() && !baton.state.pairRun?.landed) && !(baton.state.project && baton.state.diffStats.files === 0)}>
         <box
           flexShrink={0}
           flexDirection="row"
