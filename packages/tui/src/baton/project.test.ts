@@ -10,6 +10,8 @@ import {
   type HandoffOutcome,
   type ProjectAudit,
   type ProjectDriver,
+  type ProjectWork,
+  type SetAsideResult,
 } from "./project"
 import { withRetry } from "./retry"
 
@@ -26,17 +28,21 @@ function harness(input: {
   audits?: (ProjectAudit | undefined)[]
   saves?: string[]
   onBuild?: (count: number) => void
+  ideas?: (ProjectWork[] | undefined)[]
+  asides?: SetAsideResult[]
 }) {
   const log: string[] = []
   const goals: { goal: string; feedback?: string }[] = []
   const outcomes = [...(input.outcomes ?? [])]
   const audits = [...(input.audits ?? [])]
   const saves = [...(input.saves ?? [])]
+  const ideas = [...(input.ideas ?? [])]
+  const asides = [...(input.asides ?? [])]
   const updates: BatonProject[] = []
   const driver: ProjectDriver = {
     async build({ goal, feedback, onRound }) {
       goals.push({ goal, feedback })
-      log.push(`build ${/milestone (\S+|Fix \d+) of/.exec(goal)?.[1]}`)
+      log.push(`build ${/milestone ((?:Fix |Extra )?\S+) of/.exec(goal)?.[1]}`)
       onRound()
       input.onBuild?.(goals.length)
       return outcomes.shift() ?? approved
@@ -44,7 +50,15 @@ function harness(input: {
     async save(item) {
       log.push(`save ${item.id}`)
       const reason = saves.shift()
-      return reason ? { ok: false, reason } : { ok: true }
+      return reason ? { ok: false, reason } : { ok: true, commit: `c${log.length}` }
+    },
+    async improve() {
+      log.push("improve")
+      return ideas.shift() ?? []
+    },
+    async setAside(item) {
+      log.push(`aside ${item.id}`)
+      return asides.shift() ?? { ok: true, where: "refs/x" }
     },
     async audit() {
       log.push("audit")
@@ -53,7 +67,7 @@ function harness(input: {
     update: (project) => updates.push(project),
   }
   const abort = new AbortController()
-  const run = (project: BatonProject, options: { maxRounds?: number; askFirst?: boolean } = {}) =>
+  const run = (project: BatonProject, options: Partial<Parameters<typeof runProject>[2]> = {}) =>
     runProject(project, driver, { maxRounds: 40, askFirst: false, signal: abort.signal, ...options })
   return { log, goals, updates, abort, run }
 }
@@ -214,5 +228,123 @@ describe("waiting out an outage", () => {
       waits: [60_000],
     })
     await expect(waiting).rejects.toThrow("down")
+  })
+})
+
+describe("keep going", () => {
+  const idea = (title: string): ProjectWork => ({ title })
+  const forever = { keepGoing: () => ({}) }
+  const built = () => createProject("g", [milestone("M1", "done")])
+
+  it("stops when the goal is met unless it was asked to keep going", async () => {
+    const test = harness({ ideas: [[idea("Better light")]] })
+    expect((await test.run(built())).status).toBe("finished")
+    expect(test.log).toEqual(["audit"])
+  })
+
+  it("improves the finished project batch by batch, and ends after two empty batches", async () => {
+    const test = harness({ ideas: [[idea("Better light"), idea("Footsteps")], [idea("Rain")]] })
+    const done = await test.run(built(), forever)
+    expect(test.log).toEqual([
+      "audit",
+      "improve",
+      "build Extra 1",
+      "save Extra 1",
+      "build Extra 2",
+      "save Extra 2",
+      "improve",
+      "build Extra 3",
+      "save Extra 3",
+      "improve",
+      "improve",
+    ])
+    expect(done).toMatchObject({ status: "finished", reason: "It found nothing more worth adding." })
+    expect(done.history?.map((item) => [item.id, item.commit])).toEqual([
+      ["Extra 1", "c4"],
+      ["Extra 2", "c6"],
+      ["Extra 3", "c9"],
+    ])
+    expect(done.milestones.map((item) => item.id)).toEqual(["M1"])
+  })
+
+  it("starts nothing new once the time is up, and saves what is already approved", async () => {
+    let time = 0
+    const test = harness({ ideas: [[idea("a"), idea("b")]], onBuild: () => (time = 100) })
+    const paused = await test.run(built(), { keepGoing: () => ({ until: 50 }), now: () => time })
+    expect(test.log).toEqual(["audit", "improve", "build Extra 1", "save Extra 1"])
+    expect(paused.status).toBe("paused")
+    expect(paused.reason).toMatch(/^It worked until \d+:\d\d, as you asked\.$/)
+  })
+
+  it("sets a failed improvement aside after a second try and carries on", async () => {
+    const test = harness({ ideas: [[idea("a"), idea("b")]], outcomes: [rejected, rejected, approved] })
+    const done = await test.run(built(), forever)
+    expect(test.log.slice(2, 7)).toEqual([
+      "build Extra 1",
+      "build Extra 1",
+      "aside Extra 1",
+      "build Extra 2",
+      "save Extra 2",
+    ])
+    expect(test.goals[2]?.feedback).toBeUndefined()
+    expect(done.history?.[0]).toMatchObject({
+      status: "set_aside",
+      note: "Doors don't open. Its changes are kept in refs/x.",
+    })
+  })
+
+  it("pauses rather than build on changes it couldn't clear away", async () => {
+    const test = harness({
+      ideas: [[idea("a"), idea("b")]],
+      outcomes: [rejected, rejected],
+      asides: [{ ok: false, reason: "app.js changed outside this run." }],
+    })
+    const paused = await test.run(built(), forever)
+    expect(test.log.at(-1)).toBe("aside Extra 1")
+    expect(paused.reason).toBe(
+      "Extra 1 wasn't approved, and its changes couldn't be set aside: app.js changed outside this run.",
+    )
+  })
+
+  it("stops after two batches where nothing was kept", async () => {
+    const test = harness({ ideas: [[idea("a")], [idea("b")], [idea("c")]], outcomes: Array(6).fill(rejected) })
+    expect((await test.run(built(), forever)).status).toBe("finished")
+    expect(test.log.filter((entry) => entry === "improve")).toHaveLength(2)
+  })
+
+  it("never sets required work aside, but gives it more tries before it pauses", async () => {
+    const test = harness({ outcomes: Array(9).fill(rejected) })
+    const paused = await test.run(createProject("g", [milestone("M1"), milestone("M2")]), forever)
+    expect(test.log).toEqual(Array(5).fill("build M1"))
+    expect(paused.status).toBe("paused")
+  })
+
+  it("isn't held back by the round limit, and turning it off ends the project", async () => {
+    let on = true
+    const test = harness({ ideas: [[idea("a")], [idea("b")]], onBuild: (count) => void (on = count < 3) })
+    const start = createProject("g", [milestone("M1"), milestone("M2")])
+    const done = await test.run(start, { maxRounds: 1, keepGoing: () => (on ? {} : undefined) })
+    expect(test.log.slice(-2)).toEqual(["build Extra 1", "save Extra 1"])
+    expect(done).toMatchObject({ status: "finished", keepGoing: undefined })
+  })
+
+  it("waits out an outage for as long as it is allowed to", async () => {
+    let tries = 0
+    const notices: (number | undefined)[] = []
+    const result = await withRetry(
+      async () => {
+        tries++
+        if (tries < 6) throw new Error("503")
+        return "up"
+      },
+      {
+        signal: new AbortController().signal,
+        waits: [1, 1],
+        persist: () => true,
+        onWait: (n) => n && notices.push(n.of),
+      },
+    )
+    expect(result).toBe("up")
+    expect(notices).toEqual(Array(5).fill(undefined))
   })
 })

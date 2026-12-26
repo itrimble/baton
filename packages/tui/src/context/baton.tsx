@@ -17,7 +17,15 @@ import { useDialog } from "../ui/dialog"
 import { useToast } from "../ui/toast"
 import { DialogBatonModel } from "../component/dialog-baton-model"
 import { DialogBatonMachines } from "../component/dialog-baton-machines"
-import { describeSave, markFiles, saveApprovedWork, trackChanges, type FileMarks } from "../baton/autosave"
+import {
+  describeSave,
+  markFiles,
+  saveApprovedWork,
+  setAsideWork,
+  trackChanges,
+  type FileMarks,
+} from "../baton/autosave"
+import { describeUntil, KEEP_GOING_USAGE, parseKeepGoing, type KeepGoing } from "../baton/keep-going"
 import { captureWorkingDiff, revertTrackedWorkingDiff, runTestCommand } from "../baton/git"
 import { BatonHandoffController, type HandoffDriver, type HandoffRole } from "../baton/handoff"
 import {
@@ -65,14 +73,15 @@ import {
   continueProject,
   createProject,
   currentMilestone,
-  doneCount,
   milestoneGoal,
   runProject,
   type BatonProject,
   type HandoffOutcome,
   type ProjectDriver,
   type ProjectSave,
+  type SetAsideResult,
 } from "../baton/project"
+import { projectNote } from "../baton/next-step"
 import { withRetry } from "../baton/retry"
 import { isAlive, landCopies, makeCopies, removeCopies, type ProjectCopy } from "../baton/copies"
 import type { BatonPair, LaneID, PairDriver, PairMode } from "../baton/pair"
@@ -1544,7 +1553,31 @@ export const {
       setState("saveNote", describeSave(result))
       if ("commit" in result) await rememberUnsaved({})
       await controller.refreshDiff().catch(() => {})
-      return "commit" in result || "nothing" in result ? { ok: true } : { ok: false, reason: `${result.reason}.` }
+      if ("commit" in result) return { ok: true, commit: result.commit }
+      return "nothing" in result ? { ok: true } : { ok: false, reason: `${result.reason}.` }
+    }
+
+    async function setAside(name: string): Promise<SetAsideResult> {
+      await tracking.saving
+      const result = await setAsideWork(workingDirectory(), tracking.files, name).catch((error) => ({
+        reason: error instanceof Error ? error.message : String(error),
+      }))
+      if ("reason" in result) return { ok: false, reason: `${result.reason}.` }
+      await rememberUnsaved({})
+      await controller.refreshDiff().catch(() => {})
+      return { ok: true, where: "ref" in result ? result.ref : undefined }
+    }
+
+    /** Why this folder can't be left to work alone, or undefined when it can. */
+    async function cannotKeepGoing(): Promise<string | undefined> {
+      if (!state.testStatus.command.trim())
+        return "Set a check first with /test <command>. Without one, nothing would catch a broken build while you're away."
+      if (config.data.baton?.approval === "ask")
+        return "Baton is set to ask you before saving. Change that in /settings first."
+      if (config.data.baton?.autosave === false) return "Saving is off. Turn it on in /settings first."
+      if (!(await markFiles(workingDirectory()).catch(() => undefined)))
+        return "This folder must be a git project, so each step can be saved and undone."
+      return undefined
     }
 
     const projectRun = {
@@ -1553,6 +1586,22 @@ export const {
       closing: false,
       /** Covers the moment between planning a project and starting it. */
       handoff: false,
+      keepGoing: savedProject?.project.keepGoing as KeepGoing | undefined,
+    }
+
+    /** An idle Mac would go to sleep and stop the work. */
+    function stayAwake(): () => void {
+      if (process.platform !== "darwin") return () => {}
+      try {
+        const proc = Bun.spawn(["/usr/bin/caffeinate", "-i", "-w", String(process.pid)], {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        })
+        return () => proc.kill()
+      } catch {
+        return () => {}
+      }
     }
 
     /** True while another Baton window works on this folder's project. Two coders in one folder would clash. */
@@ -1595,11 +1644,15 @@ export const {
       const retry = <T,>(work: () => Promise<T>) =>
         withRetry(work, {
           signal,
+          persist: () => {
+            const keepGoing = projectRun.keepGoing
+            return keepGoing !== undefined && (keepGoing.until === undefined || Date.now() < keepGoing.until)
+          },
           onWait: (notice) =>
             setState(
               "waiting",
               notice &&
-                `No answer: ${notice.error.split("\n")[0]!.slice(0, 100)}. Trying again in ${formatWallTime(notice.waitMs)} (${notice.attempt} of ${notice.of}).`,
+                `No answer: ${notice.error.split("\n")[0]!.slice(0, 100)}. Trying again in ${formatWallTime(notice.waitMs)} (${notice.of ? `${notice.attempt} of ${notice.of}` : `try ${notice.attempt}`}).`,
             ),
         })
       return {
@@ -1624,6 +1677,14 @@ export const {
           })
           return result.audit
         },
+        async improve(project, improveSignal) {
+          const result: { ideas: Awaited<ReturnType<ProjectDriver["improve"]>> } = { ideas: undefined }
+          await trackWork(async () => {
+            result.ideas = await controller.improveProject(project, { signal: improveSignal, retry })
+          })
+          return result.ideas
+        },
+        setAside: (milestone) => setAside(`${milestone.id} ${milestone.title}`),
         update(project) {
           if (projectRun.closing) return
           setState({ project })
@@ -1650,7 +1711,7 @@ export const {
           return
         }
         const maxRounds = config.data.baton?.project_rounds ?? DEFAULT_PROJECT_ROUNDS
-        if (maxRounds === 0) {
+        if (maxRounds === 0 && !projectRun.keepGoing) {
           const paused: BatonProject = {
             ...project,
             status: "paused",
@@ -1665,8 +1726,10 @@ export const {
           maxRounds,
           askFirst: config.data.baton?.approval === "ask",
           signal: abort.signal,
-        })
+          keepGoing: () => projectRun.keepGoing,
+        }).finally(stayAwake())
         if (projectRun.closing) return
+        if (result.status === "finished") projectRun.keepGoing = undefined
         // The final check saw these files too. They are what the check command wrote, such as screenshots.
         if (result.status === "finished" && Object.keys(tracking.files).length > 0) {
           if (config.data.baton?.approval === "ask")
@@ -1684,7 +1747,7 @@ export const {
             title: result.status === "finished" ? "Project finished" : "Project paused",
             message:
               result.status === "finished"
-                ? `${stats.projectFolder}: all ${doneCount(result)} milestones are done.`
+                ? `${stats.projectFolder}: ${projectNote({ project: result }) ?? "done."}`
                 : `${stats.projectFolder}: ${result.reason ?? "it needs you."}`,
           })
           .catch(() => {})
@@ -1697,8 +1760,26 @@ export const {
       if (state.phase === "done" && config.data.baton?.approval !== "ask") await saveApproved()
     }
 
+    /** Continuing by hand after the time was up means finishing the goal, not stopping again at once. */
+    function forgetPastDeadline() {
+      const until = projectRun.keepGoing?.until
+      if (until !== undefined && until <= Date.now()) projectRun.keepGoing = undefined
+    }
+
+    /** With keep going on, a single job that has ended becomes a project of its own. */
+    async function carryOn(goal: string, outcome: HandoffOutcome | undefined) {
+      if (!projectRun.keepGoing || !outcome || outcome.kind === "aborted" || outcome.kind === "stopped") return
+      const title = goal.split("\n")[0]!.slice(0, 120)
+      if (outcome.kind === "approved") return startProject(() => createProject(goal, []))
+      await startProject(() => ({
+        ...createProject(goal, [{ id: "M1", title, status: "pending" }]),
+        feedback: outcome.feedback,
+      }))
+    }
+
     function resetWorkspace() {
       const directory = workingDirectory()
+      projectRun.keepGoing = undefined
       projectRun.abort?.abort()
       const next = createInitialBatonState()
       setState({
@@ -1779,7 +1860,7 @@ export const {
       },
       openModelPicker,
       resetWorkspace,
-      async runHandoff(goal: string) {
+      async runHandoff(goal: string, options: { keepGoing?: KeepGoing } = {}) {
         if (isRunning()) {
           toast.show({ variant: "warning", message: "Baton is already working. /abort stops it." })
           return
@@ -1789,23 +1870,67 @@ export const {
           return
         }
         projectRun.handoff = true
+        // Keep going belongs to the project it was asked for, not to the next job.
+        projectRun.keepGoing = options.keepGoing
         try {
           setState("saveNote", undefined)
           if (state.project?.status === "finished") setState("project", undefined)
-          const result: { milestones?: BatonProject["milestones"] } = {}
+          const result: { milestones?: BatonProject["milestones"]; outcome?: HandoffOutcome } = {}
           await trackWork(async () => {
             const outcome = await controller.runHandoff(goal, {
               offerMilestones: config.data.baton?.project_rounds !== 0,
             })
             if (outcome.kind === "project") result.milestones = outcome.milestones
+            else result.outcome = outcome
           })
           if (result.milestones) await startProject(() => createProject(goal, result.milestones ?? []))
-          else await saveIfApproved()
+          else {
+            await saveIfApproved()
+            await carryOn(goal, result.outcome)
+          }
         } catch (error) {
           toast.error(error)
         } finally {
           projectRun.handoff = false
         }
+      },
+      /** `/keep-going`: carry on by itself after the goal is met, until a time or until stopped. */
+      async keepGoing(raw: string) {
+        const request = parseKeepGoing(raw, Date.now())
+        const say = (variant: "info" | "warning", message: string) => toast.show({ variant, message })
+        if (request.kind === "error") return say("warning", KEEP_GOING_USAGE)
+        if (runsInOtherWindow()) return say("warning", "Another Baton window is working on this project.")
+        if (request.kind === "off") {
+          projectRun.keepGoing = undefined
+          if (state.project) {
+            const project = { ...state.project, keepGoing: undefined }
+            setState({ project })
+            await rememberProject({ project })
+          }
+          return say("info", "Keep going is off. Baton stops when the goal is met.")
+        }
+        const problem = await cannotKeepGoing()
+        if (problem) return say("warning", problem)
+        if (isRunning() && request.goal) return say("warning", "Baton is already working. /abort stops it.")
+        const goal = request.goal ?? state.project?.goal ?? state.goal
+        if (!goal) return say("warning", KEEP_GOING_USAGE)
+
+        const keepGoing: KeepGoing = { until: request.until }
+        projectRun.keepGoing = keepGoing
+        say("info", `Baton keeps going ${describeUntil(keepGoing)}. /abort stops it.`)
+        if (isRunning()) {
+          // A running project picks the setting up at its next step. A single job turns into a project when it ends.
+          if (state.project && projectRun.abort) {
+            const project = { ...state.project, keepGoing }
+            setState({ project })
+            await rememberProject({ project })
+          }
+          return
+        }
+        if (request.goal) return api.runHandoff(request.goal, { keepGoing })
+        await startProject((saved) =>
+          saved ? { ...continueProject(saved), keepGoing } : { ...createProject(goal, []), keepGoing },
+        ).catch(toast.error)
       },
       /** Carry on with a paused project. At startup, `interrupted` limits it to one that was cut off. */
       async continueProject(options: { interrupted?: boolean } = {}) {
@@ -1819,6 +1944,7 @@ export const {
         // Load the coder's session first, or it would start a new one and lose what it was doing.
         if (state.coderSessionID && !state.coderSessionID.startsWith("cli:"))
           await data.session.sync(state.coderSessionID).catch(() => {})
+        if (!options.interrupted) forgetPastDeadline()
         await startProject((saved) => {
           if (options.interrupted) return saved?.status === "running" ? saved : undefined
           return saved?.status === "paused" ? continueProject(saved) : undefined
@@ -1882,6 +2008,7 @@ export const {
           subject: inProject ? `${current.id}: ${current.title}` : undefined,
         })
         if (!settles || !saved.ok) return
+        forgetPastDeadline()
         await startProject((latest) =>
           latest && currentMilestone(latest)?.id === current.id ? continueProject(acceptMilestone(latest)) : undefined,
         ).catch(toast.error)

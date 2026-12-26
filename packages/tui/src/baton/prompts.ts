@@ -1,6 +1,6 @@
 import { tidyFeedback } from "./feedback"
 import type { LaneID, PairVersion } from "./pair"
-import { MAX_MILESTONES, type BatonMilestone, type BatonProject, type ProjectAudit } from "./project"
+import { MAX_MILESTONES, type BatonMilestone, type BatonProject, type ProjectAudit, type ProjectWork } from "./project"
 import { fitReviewDiff, MAX_REVIEW_DIFF_CHARS } from "./review-diff"
 import type { BatonSharedState, BatonTask, BatonTaskStatus, BatonVerdict, BatonVerdictDecision } from "./types"
 
@@ -302,7 +302,7 @@ export function parseAudit(text: string): ProjectAudit | undefined {
   return block.missing.length > 0 && missing.length === 0 ? undefined : { missing }
 }
 
-function parseWork(item: unknown): Pick<BatonMilestone, "title" | "details"> | undefined {
+export function parseWork(item: unknown): ProjectWork | undefined {
   if (!item || typeof item !== "object") return undefined
   const { title, details } = item as Record<string, unknown>
   const name = typeof title === "string" ? cleanLine(title, MAX_TITLE_CHARS) : ""
@@ -311,11 +311,11 @@ function parseWork(item: unknown): Pick<BatonMilestone, "title" | "details"> | u
   return more ? { title: name, details: more } : { title: name }
 }
 
-function cleanLine(raw: string, max: number): string {
+export function cleanLine(raw: string, max: number): string {
   return raw.replace(/\s+/g, " ").replace(/\p{C}/gu, "").trim().slice(0, max)
 }
 
-function parseJsonBlock(text: string, tagName: string): unknown {
+export function parseJsonBlock(text: string, tagName: string): unknown {
   const block = extractJsonBlock(text, tagName)
   if (!block) return undefined
   try {

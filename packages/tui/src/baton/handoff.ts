@@ -9,7 +9,8 @@ import {
   parseVerdictFromResponse,
 } from "./prompts"
 import { BatonPairRunner, createPairRun, splitTasks, type BatonPair, type PairDriver, type PairResult } from "./pair"
-import type { BatonMilestone, BatonProject, HandoffOutcome, ProjectAudit } from "./project"
+import { buildImprovePrompt, parseImprovements } from "./improve"
+import type { BatonMilestone, BatonProject, HandoffOutcome, ProjectAudit, ProjectWork } from "./project"
 import type {
   BatonDiffStats,
   BatonSharedState,
@@ -266,6 +267,30 @@ export class BatonHandoffController {
       if (audit?.missing.length === 0 && this.sink.get().testStatus.status === "failed")
         return { missing: [{ title: "Make the check pass", details: `\`${command}\` fails on the finished project.` }] }
       return audit
+    } catch (error) {
+      if (controller.signal.aborted) return undefined
+      throw error
+    } finally {
+      if (this.activeAbort === controller) this.activeAbort = null
+    }
+  }
+
+  /** Ask the orchestrator what to improve next, once everything asked for is built. */
+  async improveProject(
+    project: BatonProject,
+    options: Pick<HandoffOptions, "retry"> & { signal: AbortSignal },
+  ): Promise<ProjectWork[] | undefined> {
+    const model = this.sink.get().orchestratorModel
+    if (!model) throw new Error("Select a Cloud Orchestrator model first (/orchestrator).")
+    const controller = this.start(options.signal)
+    try {
+      this.sink.update({ phase: "planning" })
+      const ask = async () => {
+        if (controller.signal.aborted) return undefined
+        const text = buildImprovePrompt(project, this.sink.get())
+        return parseImprovements(await this.ask("orchestrator", model, text, controller.signal, options.retry))
+      }
+      return (await ask()) ?? (await ask())
     } catch (error) {
       if (controller.signal.aborted) return undefined
       throw error

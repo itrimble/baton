@@ -2,7 +2,15 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import fs from "fs"
 import os from "os"
 import path from "path"
-import { describeSave, markFiles, MIXED, saveApprovedWork, trackChanges, type FileMarks } from "./autosave"
+import {
+  describeSave,
+  markFiles,
+  MIXED,
+  saveApprovedWork,
+  setAsideWork,
+  trackChanges,
+  type FileMarks,
+} from "./autosave"
 import { captureWorkingDiff } from "./git"
 
 let repo = ""
@@ -133,5 +141,42 @@ describe("baton autosave", () => {
     const captured = await captureWorkingDiff(repo)
     expect(captured.stats).toEqual({ files: 20, additions: 20, deletions: 0 })
     expect(git("diff", "--cached", "--name-only")).toBe("")
+  })
+})
+
+describe("setting work aside", () => {
+  it("keeps a copy, puts Baton's files back, and leaves the user's own work alone", async () => {
+    write("mine.js", "my edit\n")
+    git("add", "mine.js")
+    write("notes [1].txt", "mine\n")
+    const owned = await work({}, () => {
+      write("app.js", "bad\n")
+      write("new/a [1].js", "bad\n")
+      fs.rmSync(path.join(repo, "old.js"))
+      git("add", "new")
+    })
+    const result = await setAsideWork(repo, owned, "Extra 1 Better light")
+    if (!("ref" in result)) throw new Error(JSON.stringify(result))
+    expect(result.files).toBe(3)
+    expect(git("status", "--porcelain").split("\n")).toEqual(["M  mine.js", '?? "notes [1].txt"'])
+    expect(fs.readFileSync(path.join(repo, "app.js"), "utf8")).toBe("1\n")
+    expect(git("show", "--name-status", "--format=%s", result.ref).split("\n").filter(Boolean)).toEqual([
+      "Set aside: Extra 1 Better light",
+      "M\tapp.js",
+      "A\tnew/a [1].js",
+      "D\told.js",
+    ])
+    expect(git("log", "--format=%s")).toBe("init")
+  })
+
+  it("touches nothing when a file also holds the user's edits, or may hold secrets", async () => {
+    const mixed = await work({}, () => write("app.js", "bad\n"))
+    write("app.js", "bad and mine\n")
+    expect(await setAsideWork(repo, mixed, "x")).toEqual({ reason: "app.js changed outside this run" })
+    expect(fs.readFileSync(path.join(repo, "app.js"), "utf8")).toBe("bad and mine\n")
+    git("checkout", "-q", "app.js")
+    const secret = await work({}, () => write(".env", "KEY=1\n"))
+    expect(await setAsideWork(repo, secret, "x")).toMatchObject({ reason: expect.stringContaining("may hold secrets") })
+    expect(fs.existsSync(path.join(repo, ".env"))).toBe(true)
   })
 })
