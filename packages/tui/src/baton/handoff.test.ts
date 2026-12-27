@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { computeDiffStats } from "./git"
 import { BatonHandoffController, type HandoffDriver } from "./handoff"
 import { isMcodeModel, MCODE_MODEL } from "./mcode"
-import { parseTasksFromResponse, parseVerdictFromResponse } from "./prompts"
+import { createProject } from "./project"
+import { parseAudit, parseMilestones, parseTasksFromResponse, parseVerdictFromResponse } from "./prompts"
 import { createInitialBatonState, type BatonSharedState } from "./types"
 
 describe("Baton prompt parsers", () => {
@@ -22,13 +23,9 @@ describe("Baton prompt parsers", () => {
   })
 
   test("falls back to markdown checklist when baton-tasks JSON is missing or malformed", () => {
-    const raw = [
-      "```baton-tasks",
-      "{not valid json",
-      "```",
-      "- [ ] Update parser",
-      "- [ ] Verify edge cases",
-    ].join("\n")
+    const raw = ["```baton-tasks", "{not valid json", "```", "- [ ] Update parser", "- [ ] Verify edge cases"].join(
+      "\n",
+    )
 
     const tasks = parseTasksFromResponse(raw)
     expect(tasks).toEqual([
@@ -250,5 +247,140 @@ describe("BatonHandoffController", () => {
     expect(isMcodeModel(MCODE_MODEL)).toBe(true)
     expect(isMcodeModel({ providerID: "lab", modelID: "halogen-qwen4-35b-a3b" })).toBe(false)
     expect(isMcodeModel(null)).toBe(false)
+  })
+})
+
+describe("whole projects", () => {
+  const block = (name: string, value: unknown) => `\`\`\`${name}\n${JSON.stringify(value)}\n\`\`\``
+
+  test("reads two or more milestones, and treats anything else as one job", () => {
+    expect(
+      parseMilestones(
+        block("baton-milestones", [
+          { id: "M1", title: "Move\n around", status: "done" },
+          { id: "M2", title: "Doors", details: "Open and close" },
+          { title: "" },
+        ]),
+      ),
+    ).toEqual([
+      { id: "M1", title: "Move around", status: "done" },
+      { id: "M2", title: "Doors", details: "Open and close", status: "pending" },
+    ])
+    expect(parseMilestones(block("baton-milestones", [{ id: "M1", title: "Only one" }]))).toBeUndefined()
+    expect(parseMilestones(block("baton-tasks", [{ title: "a" }, { title: "b" }]))).toBeUndefined()
+    const repeated = [
+      { id: "M", title: "a" },
+      { id: "M", title: "b" },
+    ]
+    expect(parseMilestones(block("baton-milestones", repeated))?.map((item) => item.id)).toEqual(["M1", "M2"])
+  })
+
+  test("never reads an unclear final check as finished", () => {
+    expect(parseAudit(block("baton-audit", { missing: [] }))).toEqual({ missing: [] })
+    expect(parseAudit(block("baton-audit", { missing: [{ title: "Saving" }] }))).toEqual({
+      missing: [{ title: "Saving" }],
+    })
+    expect(parseAudit(block("baton-audit", { missing: ["Saving"] }))).toBeUndefined()
+    expect(parseAudit("Everything is there.")).toBeUndefined()
+  })
+
+  function setup(replies: string[], testStatuses: ("passed" | "failed")[] = []) {
+    const state: { current: BatonSharedState } = {
+      current: {
+        ...createInitialBatonState(),
+        maxRounds: 3,
+        orchestratorModel: { providerID: "cli", modelID: "gemini" },
+        coderModel: { providerID: "lab", modelID: "qwen" },
+        testStatus: { status: "idle", command: "npm run check", output: "" },
+      },
+    }
+    const prompts: string[] = []
+    const driver: HandoffDriver = {
+      ensureSession: async (role) => role,
+      describeRepo: async () => "repo",
+      async promptAndWait(input) {
+        prompts.push(input.text)
+        return input.role === "coder" ? "edited" : (replies.shift() ?? "")
+      },
+      captureDiff: async () => ({ diff: "", stats: { files: 0, additions: 0, deletions: 0 } }),
+      runTests: async (command) => ({ status: testStatuses.shift() ?? "passed", command, output: "" }),
+    }
+    const sink = {
+      get: () => state.current,
+      update: (patch: Partial<BatonSharedState>) => {
+        state.current = { ...state.current, ...patch }
+      },
+    }
+    return { controller: new BatonHandoffController(driver, sink), prompts, state, driver }
+  }
+  const plan = block("baton-tasks", [{ id: "t1", title: "Work" }])
+  const approve = block("baton-verdict", { decision: "approve", summary: "Good" })
+
+  test("hands back milestones instead of coding them as one job", async () => {
+    const milestones = [
+      { id: "M1", title: "a" },
+      { id: "M2", title: "b" },
+    ]
+    const run = setup([block("baton-milestones", milestones)])
+    const result = await run.controller.runHandoff("Build BRIEF.md", { offerMilestones: true })
+    expect(result.kind).toBe("project")
+    expect(run.prompts).toHaveLength(1)
+    expect(run.controller.isRunning()).toBe(false)
+  })
+
+  test("a failing check outranks an approval inside a project", async () => {
+    const run = setup([plan, approve, approve], ["failed", "passed"])
+    const rounds: number[] = []
+    const result = await run.controller.runHandoff("M1", { milestone: { maxRounds: 3, onRound: () => rounds.push(1) } })
+    expect(result).toEqual({ kind: "approved", summary: "Good" })
+    expect(rounds).toHaveLength(2)
+    expect(run.prompts[3]).toContain("The check `npm run check` still fails.")
+    // The project is still going, so nothing may read as finished.
+    expect(run.state.current.phase).toBe("reviewing")
+  })
+
+  test("a fresh plan is told why the last one failed", async () => {
+    const run = setup([plan, approve])
+    await run.controller.runHandoff("M1", { milestone: { feedback: "Doors stick", maxRounds: 1, onRound() {} } })
+    expect(run.prompts[0]).toContain("Doors stick")
+    expect(run.prompts[0]).not.toContain("baton-milestones")
+  })
+
+  test("a failing check stops a project from finishing", async () => {
+    const nothing = block("baton-audit", { missing: [] })
+    const run = setup([nothing, nothing], ["failed", "passed"])
+    const project = createProject("g", [{ id: "M1", title: "a", status: "done" }])
+    const signal = new AbortController().signal
+    const audit = await run.controller.auditProject(project, { signal })
+    expect(audit?.missing.map((item) => item.title)).toEqual(["Make the check pass"])
+    expect(await run.controller.auditProject(project, { signal })).toEqual({ missing: [] })
+  })
+
+  test("asking the reviewer again after an outage is marked as the same question", async () => {
+    const run = setup([plan])
+    const asked: (boolean | undefined)[] = []
+    const ask = run.driver.promptAndWait
+    run.driver.promptAndWait = async (input) => {
+      if (!input.text.includes("### Unified Diff")) return ask(input)
+      asked.push(input.retrying)
+      if (asked.length === 1) throw new Error("503")
+      return approve
+    }
+    const result = await run.controller.runHandoff("M1", {
+      milestone: { maxRounds: 1, onRound() {} },
+      retry: (work) => work().catch(() => work()),
+    })
+    expect(result.kind).toBe("approved")
+    expect(asked).toEqual([false, true])
+  })
+
+  test("stopping the project stops the handoff it is in", async () => {
+    const abort = new AbortController()
+    const run = setup([plan, approve])
+    const result = run.controller.runHandoff("M1", {
+      signal: abort.signal,
+      milestone: { maxRounds: 3, onRound: () => abort.abort() },
+    })
+    expect(await result).toEqual({ kind: "aborted" })
   })
 })

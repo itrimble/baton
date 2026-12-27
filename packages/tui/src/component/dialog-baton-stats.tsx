@@ -22,6 +22,7 @@ import {
   type LabModelRecipe,
   type LabModelStatus,
 } from "../baton/telemetry"
+import { isCliHarnessModel } from "../baton/subscriptions"
 import { formatRunTiming } from "../baton/timing"
 
 type GroupedModel = {
@@ -357,7 +358,7 @@ export function DialogBatonStats(props: { baton: BatonContext }) {
                 baton.state.coderModel
                   ? `${baton.state.coderModel.providerID}/${baton.state.coderModel.modelID}`
                   : "unassigned"
-              } [${baton.stats.coder.quant ?? activeCluster().model?.quant ?? "--"}] · eval ${formatTps(baton.stats.coder.evalTps ?? activeCluster().host?.tps)} t/s ${coderSpark()}${
+              } [${baton.stats.coder.quant ?? activeCluster().model?.quant ?? "--"}] · eval ${formatTps(baton.stats.coder.evalTps ?? (isCliHarnessModel(baton.state.coderModel) ? undefined : activeCluster().host?.tps))} t/s ${coderSpark()}${
                 coderMedian() ? ` (med ${formatTps(coderMedian())})` : ""
               }`}
             </text>

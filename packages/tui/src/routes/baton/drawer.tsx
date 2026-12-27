@@ -16,10 +16,18 @@ import {
   formatTtft,
   renderMeterBar,
 } from "../../baton/telemetry"
-import { formatRunTiming } from "../../baton/timing"
+import { currentMilestone, settledImprovements, type MilestoneStatus } from "../../baton/project"
+import { formatRunTiming, formatWallTime } from "../../baton/timing"
 import { taskMarker } from "./feeds"
 
-export type DrawerTab = "tasks" | "diff" | "tests" | "stats"
+function milestoneMarker(status: MilestoneStatus): string {
+  if (status === "done") return "[x]"
+  if (status === "set_aside") return "[-]"
+  return status === "pending" ? "[ ]" : "[~]"
+}
+
+export const DRAWER_TABS = ["tasks", "diff", "tests", "stats"] as const
+export type DrawerTab = (typeof DRAWER_TABS)[number]
 
 export function BatonDrawer(props: {
   baton: BatonContext
@@ -36,6 +44,8 @@ export function BatonDrawer(props: {
   onCopyDiff: () => void
 }) {
   const theme = useTheme()
+  const tabStyle = (tab: DrawerTab) =>
+    props.drawerTab() === tab ? TextAttributes.BOLD | TextAttributes.UNDERLINE : TextAttributes.NONE
 
   return (
     <box
@@ -51,62 +61,44 @@ export function BatonDrawer(props: {
       marginTop={0}
       paddingLeft={1}
       paddingRight={1}
-      height={
-        props.drawerFullHeight()
-          ? "auto"
-          : props.drawerOpen()
-            ? props.terminalHeight() >= 34
-              ? 8
-              : 5
-            : 3
-      }
+      height={props.drawerFullHeight() ? "auto" : props.drawerOpen() ? (props.terminalHeight() >= 34 ? 8 : 5) : 3}
     >
       <box flexShrink={0} flexDirection="row" justifyContent="space-between" alignItems="center">
         <box flexDirection="row" gap={2}>
           <box onMouseUp={() => props.onSelectTab("tasks")}>
             <text
               fg={props.drawerTab() === "tasks" ? theme.text.base : theme.text.muted}
-              attributes={props.drawerTab() === "tasks" ? TextAttributes.BOLD : TextAttributes.NONE}
+              attributes={tabStyle("tasks")}
             >
               {`Tasks (${props.baton.state.tasks.length})`}
             </text>
           </box>
-          <box
-            onMouseUp={() => {
-              props.onSelectTab("diff")
-              void props.baton.refreshDiff()
-            }}
-          >
-            <text
-              fg={props.drawerTab() === "diff" ? theme.text.base : theme.text.muted}
-              attributes={props.drawerTab() === "diff" ? TextAttributes.BOLD : TextAttributes.NONE}
-            >
+          <box onMouseUp={() => props.onSelectTab("diff")}>
+            <text fg={props.drawerTab() === "diff" ? theme.text.base : theme.text.muted} attributes={tabStyle("diff")}>
               {`Unified Diff (+${props.baton.state.diffStats.additions}/-${props.baton.state.diffStats.deletions})`}
             </text>
           </box>
           <box onMouseUp={() => props.onSelectTab("tests")}>
             <text
               fg={props.drawerTab() === "tests" ? theme.text.base : theme.text.muted}
-              attributes={props.drawerTab() === "tests" ? TextAttributes.BOLD : TextAttributes.NONE}
+              attributes={tabStyle("tests")}
             >
               {`Tests (${props.baton.state.testStatus.status})`}
             </text>
           </box>
-          <box
-            onMouseUp={() => {
-              props.onSelectTab("stats")
-              void props.baton.refreshTelemetry()
-            }}
-          >
+          <box onMouseUp={() => props.onSelectTab("stats")}>
             <text
               fg={props.drawerTab() === "stats" ? theme.text.base : theme.text.muted}
-              attributes={props.drawerTab() === "stats" ? TextAttributes.BOLD : TextAttributes.NONE}
+              attributes={tabStyle("stats")}
             >
               {`${NF.stats} Stats`}
             </text>
           </box>
         </box>
         <box flexDirection="row" gap={2}>
+          <text fg={theme.text.faint} wrapMode="none">
+            [Shift+Tab Next]
+          </text>
           <Show when={props.drawerTab() === "diff" && props.baton.state.diff.trim().length > 0}>
             <box onMouseUp={props.onCopyDiff}>
               <text fg={theme.text.action.primary.base}>[Copy Diff]</text>
@@ -131,9 +123,49 @@ export function BatonDrawer(props: {
                 <Show when={props.baton.state.error}>
                   <text fg={theme.text.feedback.error.base}>{`Error: ${props.baton.state.error}`}</text>
                 </Show>
+                <Show when={props.baton.state.project}>
+                  {(project) => (
+                    <box flexDirection="row" flexWrap="wrap" columnGap={2}>
+                      <For each={project().milestones}>
+                        {(milestone) => (
+                          <text
+                            fg={
+                              milestone.status === "done"
+                                ? theme.text.feedback.success.base
+                                : milestone.id === currentMilestone(project())?.id
+                                  ? theme.text.feedback.warning.base
+                                  : theme.text.muted
+                            }
+                            wrapMode="none"
+                            flexShrink={0}
+                          >
+                            {`${milestoneMarker(milestone.status)} ${milestone.id}${milestone.ms ? ` ${formatWallTime(milestone.ms)}` : ""}`}
+                          </text>
+                        )}
+                      </For>
+                      <text fg={theme.text.base}>{currentMilestone(project())?.title ?? "Whole project"}</text>
+                    </box>
+                  )}
+                </Show>
+                <Show when={props.baton.state.project}>
+                  {(project) => (
+                    <For each={settledImprovements(project()).toReversed()}>
+                      {(item) => (
+                        <text fg={item.status === "done" ? theme.text.muted : theme.text.feedback.warning.base}>
+                          {`${milestoneMarker(item.status)} ${item.title}${item.commit ? ` (commit ${item.commit})` : ""}${item.note ? `: ${item.note}` : ""}`}
+                        </text>
+                      )}
+                    </For>
+                  )}
+                </Show>
+                <Show when={props.baton.state.pairRun?.note}>
+                  {(note) => <text fg={theme.text.base}>{note()}</text>}
+                </Show>
                 <Show
                   when={props.baton.state.tasks.length > 0}
-                  fallback={<text fg={theme.text.muted}>No active tasks yet. Submit a goal below to plan and code.</text>}
+                  fallback={
+                    <text fg={theme.text.muted}>No active tasks yet. Submit a goal below to plan and code.</text>
+                  }
                 >
                   <For each={props.baton.state.tasks}>
                     {(task) => (
@@ -220,7 +252,9 @@ export function BatonDrawer(props: {
                     <text fg={theme.text.action.primary.base}>[Ctrl+G Full Stats]</text>
                   </box>
                 </box>
-                <text fg={theme.text.base}>{`${NF.clock} ${formatRunTiming(props.baton.state.timing, props.nowMs())}`}</text>
+                <text
+                  fg={theme.text.base}
+                >{`${NF.clock} ${formatRunTiming(props.baton.state.timing, props.nowMs())}`}</text>
                 <text fg={theme.text.muted}>
                   {`Orch ${formatTps(props.baton.stats.orchestrator.evalTps)}t/s ${renderSparkline(props.baton.stats.orchestrator.tpsHistory, 8)} (ttft ${formatTtft(props.baton.stats.orchestrator.ttftMs)}) · Coder ${formatTps(props.baton.stats.coder.evalTps)}t/s ${renderSparkline(props.baton.stats.coder.tpsHistory, 8)} (ttft ${formatTtft(props.baton.stats.coder.ttftMs)}${
                     props.baton.stats.coder.cacheHitPct !== undefined

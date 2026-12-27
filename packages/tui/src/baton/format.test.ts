@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import type { SessionMessageAssistantTool } from "@opencode/client"
+import type { JsonValue, SessionMessageAssistantTool } from "@opencode/client"
 import { filterSlashCommands, resolveSlashCommand } from "./commands"
 import {
   computeComposerHeight,
@@ -76,7 +76,7 @@ describe("baton output formatting and layout helpers", () => {
       id: "t-bash",
       name: "bash",
       time: { created: 1000 },
-      state: { status: "streaming", input: "{\"command\":\"bun test\"}" },
+      state: { status: "streaming", input: '{"command":"bun test"}' },
     }
     const streamSummary = formatToolSummary(streamingTool)
     expect(streamSummary.isFileEdit).toBe(false)
@@ -169,6 +169,7 @@ describe("baton output formatting and layout helpers", () => {
     const execSummary = formatToolSummary(completedExecute)
     expect(execSummary.isFileEdit).toBe(true)
     expect(execSummary.target).toBe("src/game/Input.ts")
+    expect(execSummary.label).toBe("edit")
     expect(formatToolCodePreview(completedExecute, 6)?.lines[1]).toEqual({ kind: "add", text: "+fixed()" })
 
     const bashDone: SessionMessageAssistantTool = {
@@ -185,6 +186,52 @@ describe("baton output formatting and layout helpers", () => {
     const bashPreview = formatToolCodePreview(bashDone, 6)
     expect(bashPreview?.lines[0]?.kind).toBe("meta")
     expect(bashPreview?.lines.at(-1)).toEqual({ kind: "code", text: "0 fail" })
+  })
+
+  it("names what a script did instead of showing its first line", () => {
+    const script = (metadata: Record<string, JsonValue>, output: string): SessionMessageAssistantTool => ({
+      type: "tool",
+      id: "t-script",
+      name: "execute",
+      time: { created: 1000, ran: 1000, completed: 1072 },
+      state: {
+        status: "completed",
+        input: { code: "// @input: cmd <<'ENDCMD'\ncd /repo\nwc -l src/*.js\nENDCMD" },
+        content: [{ type: "text", text: output }],
+        metadata,
+      },
+    })
+    const shell = script(
+      { toolCalls: [{ tool: "shell", input: { command: "cd /repo\necho '=== cap ==='\nwc -l src/*.js | tail -8" } }] },
+      "Logs:\n=== cap ===\n 598 src/engine.js\nPASS picture is not black",
+    )
+    expect(formatToolSummary(shell)).toMatchObject({
+      label: "shell",
+      target: "wc -l src/*.js | tail -8",
+      isFileEdit: false,
+    })
+    expect(formatToolCodePreview(shell, 12)?.lines.map((line) => line.text)).toEqual([
+      "=== cap ===",
+      " 598 src/engine.js",
+      "PASS picture is not black",
+    ])
+
+    const edit = script(
+      {
+        toolCalls: [
+          { tool: "read", input: { path: "src/ai.js" } },
+          { tool: "write", input: { path: "src/ai.js" } },
+        ],
+      },
+      "Logs:\nOK",
+    )
+    expect(formatToolSummary(edit)).toMatchObject({ label: "write", target: "src/ai.js", isFileEdit: true })
+    expect(formatToolCodePreview(edit, 12)?.lines.map((line) => line.text)).toEqual([
+      "→ read src/ai.js",
+      "→ write src/ai.js",
+      "OK",
+    ])
+    expect(formatToolSummary(script({}, "")).target).toBe("wc -l src/*.js")
   })
 
   it("computes bounded composer heights and split pane grow factors", () => {
@@ -290,7 +337,9 @@ llamacpp:requests_processing 1
       orchestrator: "collapsed",
       coder: "collapsed",
     })
-    expect(computePaneLayout({ zoomTarget: "orchestrator", orchestratorCollapsed: true, coderCollapsed: true })).toEqual({
+    expect(
+      computePaneLayout({ zoomTarget: "orchestrator", orchestratorCollapsed: true, coderCollapsed: true }),
+    ).toEqual({
       splitContainerVisible: true,
       dualCollapsedBar: false,
       drawerFullHeight: false,
