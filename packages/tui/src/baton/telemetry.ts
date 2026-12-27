@@ -571,16 +571,16 @@ export function parseLabRouterHealth(payload: unknown, url = defaultLabRouterHea
   }
 }
 
-function modelsUrlFromHealthUrl(healthUrl: string) {
-  if (/\/health\/?$/.test(healthUrl)) return healthUrl.replace(/\/health\/?$/, "/v1/models")
-  return `${healthUrl.replace(/\/+$/, "")}/v1/models`
+/** Where the router takes model requests; its health address only reports status. */
+export function labRouterApiUrl(healthUrl: string) {
+  return `${healthUrl.replace(/\/+$/, "").replace(/\/health$/, "")}/v1`
 }
 
 export async function pollLabRouterHealth(
   url = defaultLabRouterHealthUrl(),
   timeoutMs = 1500,
 ): Promise<LabRouterSnapshot> {
-  const modelsUrl = modelsUrlFromHealthUrl(url)
+  const modelsUrl = `${labRouterApiUrl(url)}/models`
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   return Promise.all([

@@ -1,4 +1,5 @@
 import fs from "fs"
+import os from "os"
 import path from "path"
 import { mayHoldSecrets } from "./git"
 
@@ -83,6 +84,87 @@ export async function saveApprovedWork(
   return { commit: (await git(root, ["rev-parse", "--short", "HEAD"])).stdout.trim(), files: files.length, skipped }
 }
 
+/**
+ * Keep a copy of the changes Baton made under a private git ref, then put those files back to the last commit.
+ * Files with edits Baton didn't make stop it, because those edits would go too.
+ */
+export async function setAsideWork(
+  cwd: string,
+  owned: FileMarks,
+  name: string,
+): Promise<{ ref: string; files: number } | { nothing: true } | { reason: string }> {
+  const root = await gitRoot(cwd)
+  const current = await markFiles(cwd)
+  if (!root || !current) return { reason: "this folder isn't a git project, or it has too many changed files" }
+  const pending = Object.keys(owned).filter((file) => current[file] !== undefined)
+  const mixed = pending.filter((file) => owned[file] !== current[file])
+  if (mixed.length > 0) return { reason: `${listFiles(mixed)} changed outside this run` }
+  const secret = pending.filter(mayHoldSecrets)
+  if (secret.length > 0) return { reason: `${listFiles(secret)} may hold secrets, so Baton won't copy it` }
+  if (pending.length === 0) return { nothing: true }
+  if (await midMerge(root)) return { reason: "a merge or rebase is in progress" }
+  const head = (await git(root, ["rev-parse", "--verify", "HEAD"])).stdout.trim()
+  if (!head) return { reason: "there is no commit to go back to" }
+
+  // The copy is built in an index of its own, so nothing you staged is touched.
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "baton-aside-"))
+  const env = { GIT_INDEX_FILE: path.join(folder, "index") }
+  const pathspec = ["--pathspec-from-file=-", "--pathspec-file-nul"]
+  const list = pending.join("\0")
+  const ref = `refs/baton/set-aside/${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${Date.now()}`
+  try {
+    const steps = [
+      await git(root, ["read-tree", head], undefined, env),
+      await git(root, ["--literal-pathspecs", "add", "-A", "-f", ...pathspec], list, env),
+    ]
+    const tree = await git(root, ["write-tree"], undefined, env)
+    const commit = await git(
+      root,
+      [
+        "-c",
+        "user.name=Baton",
+        "-c",
+        "user.email=baton@local",
+        "commit-tree",
+        tree.stdout.trim(),
+        "-p",
+        head,
+        "-m",
+        `Set aside: ${name}`,
+      ],
+      undefined,
+    )
+    const stored = await git(root, ["update-ref", ref, commit.stdout.trim()])
+    if ([...steps, tree, commit, stored].some((step) => step.code !== 0) || !commit.stdout.trim())
+      return { reason: "git couldn't copy them" }
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true })
+  }
+
+  // Only now that the copy exists do the files change.
+  const tracked = (await git(root, ["ls-tree", "-r", "-z", "--name-only", head])).stdout.split("\0")
+  const known = new Set(tracked)
+  const old = pending.filter((file) => known.has(file))
+  const added = pending.filter((file) => !known.has(file))
+  if (old.length > 0) {
+    const back = await git(
+      root,
+      ["--literal-pathspecs", "restore", `--source=${head}`, "--staged", "--worktree", ...pathspec],
+      old.join("\0"),
+    )
+    if (back.code !== 0) return { reason: `git couldn't put the files back. A copy is in ${ref}` }
+  }
+  if (added.length > 0) {
+    await git(
+      root,
+      ["--literal-pathspecs", "rm", "-q", "-f", "--cached", "--ignore-unmatch", ...pathspec],
+      added.join("\0"),
+    )
+    for (const file of added) fs.rmSync(path.join(root, file), { force: true })
+  }
+  return { ref, files: pending.length }
+}
+
 /** One line for the workspace, such as "Saved as commit 1a2b3c4 (5 files)". */
 export function describeSave(result: SaveResult): string {
   if ("reason" in result) return `Not committed: ${result.reason}.`
@@ -113,10 +195,11 @@ async function gitRoot(cwd: string): Promise<string | undefined> {
   return result.code === 0 ? result.stdout.trim() : undefined
 }
 
-async function git(cwd: string, args: string[], stdin?: string) {
+async function git(cwd: string, args: string[], stdin?: string, env?: Record<string, string>) {
   const proc = Bun.spawn(["git", ...args], {
     cwd,
     stdin: stdin === undefined ? "ignore" : Buffer.from(stdin),
+    env: { ...process.env, ...env },
     stdout: "pipe",
     stderr: "pipe",
     timeout: GIT_TIMEOUT_MS,

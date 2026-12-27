@@ -121,6 +121,15 @@ export function BatonHeader(props: {
               {`[Ctrl+K] ${providerIcon(props.baton.state.coderModel ?? undefined)} Coder: ${formatModel(props.baton.state.coderModel)}`}
             </text>
           </box>
+          <Show when={props.baton.state.pair}>
+            {(pair) => (
+              <box onMouseUp={() => props.baton.usePair(pair().mode)} flexShrink={1}>
+                <text fg={props.coderAccent()} wrapMode="none">
+                  {`${pair().mode === "compare" ? "vs" : "with"} ${formatModel(pair().model)}`}
+                </text>
+              </box>
+            )}
+          </Show>
         </box>
         <box onMouseUp={() => props.baton.openMachinePicker("coder")} flexShrink={0}>
           <text fg={theme.text.action.primary.base} wrapMode="none">

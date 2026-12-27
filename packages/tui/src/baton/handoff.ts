@@ -8,7 +8,9 @@ import {
   parseTasksFromResponse,
   parseVerdictFromResponse,
 } from "./prompts"
-import type { BatonMilestone, BatonProject, HandoffOutcome, ProjectAudit } from "./project"
+import { BatonPairRunner, createPairRun, splitTasks, type BatonPair, type PairDriver, type PairResult } from "./pair"
+import { buildImprovePrompt, parseImprovements } from "./improve"
+import type { BatonMilestone, BatonProject, HandoffOutcome, ProjectAudit, ProjectWork } from "./project"
 import type {
   BatonDiffStats,
   BatonSharedState,
@@ -35,6 +37,8 @@ export interface HandoffDriver {
   runTests(command: string, signal: AbortSignal): Promise<BatonTestStatus>
   describeRepo(): Promise<string>
   abortSession?(sessionID: string): Promise<void>
+  /** Needed for a second coder. */
+  pair?: PairDriver
 }
 
 export interface HandoffStateSink {
@@ -85,6 +89,7 @@ function markActiveTasksDone(tasks: readonly BatonTask[]): BatonTask[] {
 
 export class BatonHandoffController {
   private activeAbort: AbortController | null = null
+  private pairRunner: BatonPairRunner | undefined
 
   constructor(
     private readonly driver: HandoffDriver,
@@ -93,6 +98,11 @@ export class BatonHandoffController {
 
   isRunning(): boolean {
     return this.activeAbort !== null
+  }
+
+  /** Stop waiting for the slower of two coders. False when neither has finished yet. */
+  finishPair(): boolean {
+    return this.pairRunner?.finishNow() ?? false
   }
 
   async abort(): Promise<void> {
@@ -107,6 +117,9 @@ export class BatonHandoffController {
       state.coderSessionID && this.driver.abortSession
         ? this.driver.abortSession(state.coderSessionID)
         : Promise.resolve(),
+      ...(state.pairRun?.active ? state.pairRun.lanes : []).map(
+        (lane) => lane.sessionID && this.driver.abortSession?.(lane.sessionID),
+      ),
     ])
     this.sink.update({ phase: "awaiting_user", error: "Handoff aborted by user." })
   }
@@ -262,6 +275,30 @@ export class BatonHandoffController {
     }
   }
 
+  /** Ask the orchestrator what to improve next, once everything asked for is built. */
+  async improveProject(
+    project: BatonProject,
+    options: Pick<HandoffOptions, "retry"> & { signal: AbortSignal },
+  ): Promise<ProjectWork[] | undefined> {
+    const model = this.sink.get().orchestratorModel
+    if (!model) throw new Error("Select a Cloud Orchestrator model first (/orchestrator).")
+    const controller = this.start(options.signal)
+    try {
+      this.sink.update({ phase: "planning" })
+      const ask = async () => {
+        if (controller.signal.aborted) return undefined
+        const text = buildImprovePrompt(project, this.sink.get())
+        return parseImprovements(await this.ask("orchestrator", model, text, controller.signal, options.retry))
+      }
+      return (await ask()) ?? (await ask())
+    } catch (error) {
+      if (controller.signal.aborted) return undefined
+      throw error
+    } finally {
+      if (this.activeAbort === controller) this.activeAbort = null
+    }
+  }
+
   private start(signal?: AbortSignal): AbortController {
     const controller = new AbortController()
     if (signal?.aborted) controller.abort()
@@ -284,6 +321,53 @@ export class BatonHandoffController {
       this.sink.update(role === "orchestrator" ? { orchestratorSessionID: sessionID } : { coderSessionID: sessionID })
       return this.driver.promptAndWait({ role, sessionID, model, text, signal, retrying })
     })
+  }
+
+  /** Two coders, unless the work was to be shared and didn't split. */
+  private pairFor(pair: BatonPair | undefined, tasks: readonly BatonTask[]): BatonPair | undefined {
+    if (!pair || !this.driver.pair) return undefined
+    return pair.mode === "compare" || splitTasks(tasks) ? pair : undefined
+  }
+
+  private async runPair(
+    pair: BatonPair,
+    input: {
+      goal: string
+      plan: string
+      models: ModelSelection[]
+      orchestrator: ModelSelection
+      signal: AbortSignal
+      retry?: HandoffOptions["retry"]
+    },
+  ): Promise<PairResult> {
+    this.sink.update({ pairRun: createPairRun(pair.mode, input.models) })
+    const runner = new BatonPairRunner(this.driver.pair!, {
+      get: () => this.sink.get().pairRun!,
+      update: (pairRun) => this.sink.update({ pairRun }),
+    })
+    this.pairRunner = runner
+    try {
+      return await runner.run({
+        goal: input.goal,
+        text: (lane) =>
+          buildCoderEditorPrompt(
+            input.goal,
+            input.plan,
+            this.sink.get(),
+            undefined,
+            pair.mode === "share" ? lane : undefined,
+          ),
+        command: this.sink.get().testStatus.command.trim(),
+        ask: (text) => {
+          this.sink.update({ phase: "reviewing" })
+          return this.ask("orchestrator", input.orchestrator, text, input.signal, input.retry)
+        },
+        signal: input.signal,
+        retry: input.retry,
+      })
+    } finally {
+      this.pairRunner = undefined
+    }
   }
 
   async runHandoff(goal: string, options: HandoffOptions = {}): Promise<HandoffResult> {
@@ -313,6 +397,7 @@ export class BatonHandoffController {
         feedbackHistory: [],
         suggestion: undefined,
         error: undefined,
+        pairRun: undefined,
       })
 
       await this.refreshDiff()
@@ -327,6 +412,7 @@ export class BatonHandoffController {
         buildArchitectPlanPrompt(trimmedGoal, repoContext, {
           offerMilestones: options.offerMilestones,
           lastFeedback: milestone?.feedback,
+          share: initial.pair?.mode === "share" && Boolean(this.driver.pair),
         }),
         controller.signal,
         retry,
@@ -348,7 +434,12 @@ export class BatonHandoffController {
         if (controller.signal.aborted) return { kind: "aborted" }
 
         const stateBeforeCode = this.sink.get()
-        const activeTasks = markNextTaskInProgress(stateBeforeCode.tasks)
+        const pair = round === 1 ? this.pairFor(initial.pair, tasks) : undefined
+        const activeTasks = pair
+          ? stateBeforeCode.tasks.map((task) =>
+              task.status === "pending" ? { ...task, status: "in_progress" as const } : task,
+            )
+          : markNextTaskInProgress(stateBeforeCode.tasks)
         this.sink.update({
           round,
           phase: "coding",
@@ -358,8 +449,34 @@ export class BatonHandoffController {
 
         // Read the coder again each round, so switching machine or model mid-run applies from the next round.
         const coderModel = this.sink.get().coderModel ?? initial.coderModel
-        const coderPrompt = buildCoderEditorPrompt(trimmedGoal, architectPlan, this.sink.get(), feedback)
-        await this.ask("coder", coderModel, coderPrompt, controller.signal, retry)
+        const extra = { conflicts: [] as string[] }
+        if (pair) {
+          const result = await this.runPair(pair, {
+            goal: trimmedGoal,
+            plan: architectPlan,
+            models: [coderModel, pair.model],
+            orchestrator: initial.orchestratorModel,
+            signal: controller.signal,
+            retry,
+          })
+          if (controller.signal.aborted) return { kind: "aborted" }
+          if (result.kind === "blocked") {
+            if (!milestone) this.sink.update({ phase: "awaiting_user", error: result.reason })
+            return { kind: "stopped", feedback: result.reason }
+          }
+          extra.conflicts = result.conflicts
+          this.sink.update({ phase: "coding" })
+        }
+        if (!pair || extra.conflicts.length > 0) {
+          const run = this.sink.get().pairRun
+          if (run) this.sink.update({ pairRun: { ...run, active: false } })
+          const clash =
+            extra.conflicts.length > 0
+              ? `Two coders' work was combined and these files clash: ${extra.conflicts.join(", ")}. Keep what both sides meant and remove every conflict marker. A file without markers holds only one side's version.`
+              : feedback
+          const coderPrompt = buildCoderEditorPrompt(trimmedGoal, architectPlan, this.sink.get(), clash)
+          await this.ask("coder", coderModel, coderPrompt, controller.signal, retry)
+        }
         if (controller.signal.aborted) return { kind: "aborted" }
 
         await this.refreshDiff()
