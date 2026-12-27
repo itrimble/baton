@@ -5,7 +5,7 @@ import { expect, test } from "bun:test"
 import { BatonPipeline, computePipelineCompactLayout } from "../../src/component/baton-pipeline"
 import { ConfigProvider } from "../../src/config"
 import { ThemeProvider } from "../../src/context/theme"
-import { CliMessageFeed, CollapsedPaneControl } from "../../src/routes/baton/feeds"
+import { CliMessageFeed, CollapsedPaneControl, thinkingLabel } from "../../src/routes/baton/feeds"
 import { emptyThemeSource, tmpdir } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
@@ -212,4 +212,54 @@ test("CliMessageFeed names the CLI that is running and how long it has been wait
   } finally {
     feed.renderer.destroy()
   }
+})
+
+test("a review shows each fix on its own line, and only once", async () => {
+  await using temporary = await tmpdir()
+  const accent = RGBA.fromHex("#7c3aed")
+  const feedback =
+    "1) src/a.js: keep halo() at (0, 6.9, 6.5). 2) src/b.js: stay <= 600 lines. 3) index.html: stop the wrap."
+  const verdict = `\`\`\`baton-verdict\n${JSON.stringify({ decision: "revise", summary: "Three fixes", feedback })}\n\`\`\``
+  const show = async (text: string) => {
+    const feed = await testRender(
+      () => (
+        <TestTuiContexts directory={temporary.path} paths={{ home: temporary.path, state: temporary.path }}>
+          <ConfigProvider config={createTuiResolvedConfig({ animations: false })}>
+            <ThemeProvider mode="dark" source={emptyThemeSource}>
+              <CliMessageFeed
+                messages={[{ id: "a1", role: "assistant", text, timestamp: 1_000 }]}
+                harnessName="Gemini CLI"
+                nowMs={() => 2_000}
+                emptyTitle="Empty"
+                emptyHint="Hint"
+                accentColor={() => accent}
+                orchestratorAccent={() => accent}
+              />
+            </ThemeProvider>
+          </ConfigProvider>
+        </TestTuiContexts>
+      ),
+      { width: 76, height: 20, kittyKeyboard: true },
+    )
+    try {
+      await feed.waitForFrame((frame) => frame.includes("Three fixes"))
+      return feed.captureCharFrame()
+    } finally {
+      feed.renderer.destroy()
+    }
+  }
+
+  const bare = await show(verdict)
+  expect(bare).toMatch(
+    /1\. src\/a\.js: keep halo\(\) at \(0, 6\.9, 6\.5\)\.[^\n]*\n.*2\. src\/b\.js: stay <= 600 lines\.[^\n]*\n.*3\. index\.html/,
+  )
+  const explained = await show(`${"The reviewer explains every fix in detail here. ".repeat(6)}\n${verdict}`)
+  expect(explained).toContain("3 fixes sent to the coder.")
+  expect(explained).not.toContain("stop the wrap")
+})
+
+test("thinking says how long and how much in words", () => {
+  const text = "one two three"
+  expect(thinkingLabel({ text })).toBe("Thinking… 3 words")
+  expect(thinkingLabel({ text, time: { created: 0, completed: 75_000 } })).toBe("Thought for 1m15s, 3 words")
 })

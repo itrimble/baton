@@ -1,6 +1,6 @@
 import { createMemo, For, Match, onCleanup, Show, Switch, type ParentProps } from "solid-js"
 import { TextAttributes, type RGBA, type ScrollBoxRenderable } from "@opentui/core"
-import type { SessionMessageInfo } from "@opencode/client"
+import type { SessionMessageAssistantReasoning, SessionMessageInfo } from "@opencode/client"
 import { useData } from "../../context/data"
 import { useTheme, useThemes } from "../../context/theme"
 import { useConfig } from "../../config"
@@ -15,6 +15,7 @@ import {
   type ToolPreviewLineKind,
 } from "../../baton/format"
 import { NF, RELAY_DOTS } from "../../baton/icons"
+import { countPoints } from "../../baton/feedback"
 import { compactLinks } from "../../baton/links"
 import { hidePromptDiff } from "../../baton/review-diff"
 import { formatWallTime } from "../../baton/timing"
@@ -24,6 +25,14 @@ export function formatModel(model: ModelSelection | null, maxLen = 36): string {
   const full = `${model.providerID}/${model.modelID}`
   if (full.length <= maxLen) return full
   return `${full.slice(0, Math.max(8, maxLen - 1))}…`
+}
+
+export function thinkingLabel(part: Pick<SessionMessageAssistantReasoning, "text" | "time">): string {
+  const words = part.text.split(/\s+/).filter(Boolean).length
+  const size = `${words.toLocaleString("en-US")} ${words === 1 ? "word" : "words"}`
+  if (part.time?.completed === undefined) return `Thinking… ${size}`
+  const elapsed = part.time.completed - part.time.created
+  return elapsed >= 1000 ? `Thought for ${formatWallTime(elapsed)}, ${size}` : `Thought, ${size}`
 }
 
 export function taskMarker(status: BatonTask["status"]): string {
@@ -138,7 +147,17 @@ function BatonAssistantBlock(props: {
               {`${NF.spark} Verdict: ${verdict().decision.toUpperCase()} — ${verdict().summary}`}
             </text>
             <Show when={verdict().feedback.length > 0}>
-              <BatonMarkdown content={verdict().feedback} streaming={false} muted={true} />
+              {/* The reply above usually explains the same fixes at length, so say how many went out and stop there. */}
+              <Show
+                when={parsed().body.length < verdict().feedback.length}
+                fallback={
+                  <text fg={theme.text.muted}>
+                    {`${countPoints(verdict().feedback)} ${countPoints(verdict().feedback) === 1 ? "fix" : "fixes"} sent to the coder.`}
+                  </text>
+                }
+              >
+                <BatonMarkdown content={verdict().feedback} streaming={false} />
+              </Show>
             </Show>
           </box>
         )}
@@ -236,6 +255,7 @@ export function MessageFeed(props: {
 }) {
   const data = useData()
   const theme = useTheme()
+  const themes = useThemes()
   const messages = createMemo<readonly SessionMessageInfo[]>(() =>
     props.sessionID ? data.session.message.list(props.sessionID) : [],
   )
@@ -285,9 +305,7 @@ export function MessageFeed(props: {
                             when={props.showThinking()}
                             fallback={
                               <text fg={theme.text.faint}>
-                                {part.type === "reasoning"
-                                  ? `▸ Thinking (${part.text.split("\n").length}L · ${part.text.length}c · Ctrl+E)`
-                                  : ""}
+                                {part.type === "reasoning" ? `▸ ${thinkingLabel(part)} (Ctrl+E shows it)` : ""}
                               </text>
                             }
                           >
@@ -356,16 +374,34 @@ export function MessageFeed(props: {
                                       <Show when={resolved().header}>
                                         {(header) => <text fg={theme.text.faint}>{header()}</text>}
                                       </Show>
-                                      <For each={resolved().lines}>
-                                        {(line) => (
-                                          <text fg={previewLineColor(line.kind)} wrapMode="none">
-                                            {line.text}
-                                          </text>
+                                      <Show
+                                        when={resolved().filetype}
+                                        fallback={
+                                          <For each={resolved().lines}>
+                                            {(line) => (
+                                              <text fg={previewLineColor(line.kind)} wrapMode="none">
+                                                {line.text}
+                                              </text>
+                                            )}
+                                          </For>
+                                        }
+                                      >
+                                        {(filetype) => (
+                                          <code
+                                            filetype={filetype()}
+                                            syntaxStyle={themes.currentSyntax()}
+                                            content={resolved()
+                                              .lines.map((line) => line.text)
+                                              .join("\n")}
+                                            conceal={false}
+                                            wrapMode="none"
+                                            fg={theme.text.base}
+                                          />
                                         )}
-                                      </For>
+                                      </Show>
                                       <Show when={resolved().truncatedCount > 0}>
                                         <text fg={theme.text.faint}>
-                                          {`… +${resolved().truncatedCount} more lines · click for full diff`}
+                                          {`… ${resolved().truncatedCount.toLocaleString("en-US")} more lines${info().isFileEdit ? " · click for full diff" : ""}`}
                                         </text>
                                       </Show>
                                     </box>
@@ -452,7 +488,9 @@ export function CliMessageFeed(props: {
                   />
                 </Show>
                 <Show when={msg.streaming && msg.text.trim().length === 0}>
-                  <text fg={theme.text.muted}>{`Running ${props.harnessName}… ${formatWallTime(props.nowMs() - msg.timestamp)}`}</text>
+                  <text
+                    fg={theme.text.muted}
+                  >{`Running ${props.harnessName}… ${formatWallTime(props.nowMs() - msg.timestamp)}`}</text>
                 </Show>
                 <Show when={msg.error}>
                   <text fg={theme.text.feedback.error.base}>{`Error: ${msg.error}`}</text>
