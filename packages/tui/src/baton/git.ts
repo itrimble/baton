@@ -14,7 +14,8 @@ const SECRET_FILE =
 const DIFF_FORMAT = ["--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"]
 const MAX_NEW_FILES = 500
 const MAX_TEST_LINES = 200
-const DEFAULT_TEST_TIMEOUT_MS = 120_000
+// Long enough for a check that plays a whole game on a busy computer. Only a check that hangs should reach it.
+export const DEFAULT_TEST_TIMEOUT_MS = 20 * 60_000
 
 export function nullDiffPath(platform: NodeJS.Platform = process.platform): string {
   return platform === "win32" ? "NUL" : "/dev/null"
@@ -124,7 +125,9 @@ export async function captureWorkingDiff(cwd: string, base = "HEAD"): Promise<Di
     .split("\0")
     .filter((file) => file && !file.endsWith("/"))
     .slice(0, MAX_NEW_FILES)
-  const diff = withholdSecrets(untracked.length > 0 ? await diffWithNewFiles(cwd, untracked, hasHead ? base : undefined) : tracked.stdout)
+  const diff = withholdSecrets(
+    untracked.length > 0 ? await diffWithNewFiles(cwd, untracked, hasHead ? base : undefined) : tracked.stdout,
+  )
 
   return {
     diff,
