@@ -280,6 +280,19 @@ describe("switching between lab-router boxes", () => {
     expect(modelForMachine(two!, undefined, "qwen")).toBe("deepseek")
   })
 
+  it("sends work to the router's API, not its status page, when no lab provider is set up", () => {
+    const boxes = (url: string) =>
+      mergeMachines({
+        tailscalePeers: [],
+        labRouter: parseLabRouterHealth({ boxes: { strix2: { online: true } } }, url),
+        configuredProviders: [],
+        customMachines: [],
+        localHostname: "mac",
+      }).map((machine) => machine.baseURL)
+    expect(boxes("http://127.0.0.1:18150/health")).toEqual(["http://127.0.0.1:18150/v1"])
+    expect(boxes("http://lab.local:9000/router/health")).toEqual(["http://lab.local:9000/router/v1"])
+  })
+
   it("rides out a slow status check, but not a real outage", () => {
     const good = parseLabRouterHealth({ boxes: { strix1: { online: true } } })
     const missed = { ...good, reachable: false, hosts: [] }
