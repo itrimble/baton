@@ -19,6 +19,7 @@ const HOTKEYS: readonly { key: string; label: string }[] = [
   { key: "Ctrl+L", label: "Switch remote / Tailscale / local machine" },
   { key: "Ctrl+U", label: "Open Subscriptions & signed-in CLIs" },
   { key: "Ctrl+G", label: "Open Live Telemetry & cluster stats" },
+  { key: "Ctrl+F", label: "Keep going: choose how long Baton works by itself" },
   { key: "Ctrl+D", label: "Show or hide the drawer (opens on Tasks)" },
   { key: "Shift+Tab", label: "Next drawer tab: Tasks, Diff, Tests, Stats" },
   { key: "Ctrl+R / Ctrl+T", label: "Run Orchestrator review / Run tests" },
