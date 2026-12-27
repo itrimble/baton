@@ -1580,13 +1580,22 @@ export const {
       return undefined
     }
 
+    const [keepGoing, setKeepGoing] = createSignal(savedProject?.project.keepGoing as KeepGoing | undefined)
+    /** Chosen while nothing was running. It applies to the next goal. */
+    const [nextKeepGoing, setNextKeepGoing] = createSignal<KeepGoing | undefined>()
+
     const projectRun = {
       abort: undefined as AbortController | undefined,
       /** Baton is closing: leave the project marked as running, so it resumes next time. */
       closing: false,
       /** Covers the moment between planning a project and starting it. */
       handoff: false,
-      keepGoing: savedProject?.project.keepGoing as KeepGoing | undefined,
+      get keepGoing() {
+        return keepGoing()
+      },
+      set keepGoing(value: KeepGoing | undefined) {
+        setKeepGoing(value)
+      },
     }
 
     /** An idle Mac would go to sleep and stop the work. */
@@ -1871,7 +1880,10 @@ export const {
         }
         projectRun.handoff = true
         // Keep going belongs to the project it was asked for, not to the next job.
-        projectRun.keepGoing = options.keepGoing
+        const chosen = nextKeepGoing()
+        setNextKeepGoing(undefined)
+        const late = chosen?.until !== undefined && chosen.until <= Date.now()
+        projectRun.keepGoing = options.keepGoing ?? (late ? undefined : chosen)
         try {
           setState("saveNote", undefined)
           if (state.project?.status === "finished") setState("project", undefined)
@@ -1901,6 +1913,7 @@ export const {
         if (request.kind === "error") return say("warning", KEEP_GOING_USAGE)
         if (runsInOtherWindow()) return say("warning", "Another Baton window is working on this project.")
         if (request.kind === "off") {
+          setNextKeepGoing(undefined)
           projectRun.keepGoing = undefined
           if (state.project) {
             const project = { ...state.project, keepGoing: undefined }
@@ -1915,6 +1928,7 @@ export const {
         const goal = request.goal ?? state.project?.goal ?? state.goal
         if (!goal) return say("warning", KEEP_GOING_USAGE)
 
+        setNextKeepGoing(undefined)
         const keepGoing: KeepGoing = { until: request.until }
         projectRun.keepGoing = keepGoing
         say("info", `Baton keeps going ${describeUntil(keepGoing)}. /abort stops it.`)
@@ -1931,6 +1945,19 @@ export const {
         await startProject((saved) =>
           saved ? { ...continueProject(saved), keepGoing } : { ...createProject(goal, []), keepGoing },
         ).catch(toast.error)
+      },
+      /** How long the work in hand carries on by itself, or what was chosen for the next goal. */
+      keepGoingSetting(): KeepGoing | undefined {
+        return isRunning() || state.project?.status === "paused" ? keepGoing() : nextKeepGoing()
+      },
+      /** From the Keep Going list: set it for the goal about to be sent, not for the last one. */
+      async keepGoingNext(raw: string) {
+        const request = parseKeepGoing(raw, Date.now())
+        if (request.kind !== "on") return
+        const problem = await cannotKeepGoing()
+        if (problem) return toast.show({ variant: "warning", message: problem })
+        setNextKeepGoing({ until: request.until })
+        toast.show({ variant: "info", message: `Your next goal keeps going ${describeUntil(request)}.` })
       },
       /** Carry on with a paused project. At startup, `interrupted` limits it to one that was cut off. */
       async continueProject(options: { interrupted?: boolean } = {}) {

@@ -32,14 +32,74 @@ export function parseKeepGoing(raw: string, now: number): KeepGoingRequest {
   return { kind: "on", until: now + minutes * MINUTE, goal: goal(text.slice(length[0].length)) }
 }
 
-export function describeUntil(keepGoing: KeepGoing): string {
+export type KeepGoingChoice = {
+  /** What `/keep-going` would be given. */
+  request: string
+  title: string
+  detail: string
+}
+
+/** The times offered in the Keep Going list, soonest first. */
+export function keepGoingChoices(now: number): KeepGoingChoice[] {
+  const timed = ["until 7am", "until 5pm", "8h", "24h"].flatMap((request) => {
+    const parsed = parseKeepGoing(request, now)
+    if (parsed.kind !== "on" || parsed.until === undefined) return []
+    const length = request.endsWith("h") ? `For ${request.slice(0, -1)} hours` : undefined
+    const until = describeUntil(parsed, now)
+    return [
+      {
+        request,
+        until: parsed.until,
+        title: length ?? capitalize(until),
+        detail: length ? until : timeLeft(parsed.until, now),
+      },
+    ]
+  })
+  return [
+    ...timed.sort((a, b) => a.until - b.until).map(({ request, title, detail }) => ({ request, title, detail })),
+    { request: "", title: "Until I stop it", detail: "/abort stops it" },
+  ]
+}
+
+/** A time typed on its own, such as "5pm", "17:30" or "10h", as something `/keep-going` takes. */
+export function readTypedTime(raw: string, now: number): string | undefined {
+  const text = raw.trim()
+  return [text, `until ${text}`].find((request) => {
+    const parsed = parseKeepGoing(request, now)
+    return parsed.kind === "on" && parsed.until !== undefined && !parsed.goal
+  })
+}
+
+/** "until 5pm tomorrow", or "until you stop it". */
+export function describeUntil(keepGoing: KeepGoing, now = Date.now()): string {
   if (keepGoing.until === undefined) return "until you stop it"
-  return `until ${clockTime(keepGoing.until)}`
+  const day = dayName(keepGoing.until, now)
+  return `until ${clockTime(keepGoing.until)}${day ? ` ${day}` : ""}`
+}
+
+export function timeLeft(until: number, now: number): string {
+  const minutes = Math.ceil((until - now) / MINUTE)
+  if (minutes <= 0) return "finishing up"
+  if (minutes < 60) return `${minutes}m left`
+  return `${Math.floor(minutes / 60)}h left`
 }
 
 export function clockTime(time: number): string {
   const date = new Date(time)
-  return `${date.getHours()}:${String(date.getMinutes()).padStart(2, "0")}`
+  const minutes = date.getMinutes()
+  return `${date.getHours() % 12 || 12}${minutes ? `:${String(minutes).padStart(2, "0")}` : ""}${date.getHours() < 12 ? "am" : "pm"}`
+}
+
+function dayName(time: number, now: number): string | undefined {
+  const days = Math.round(
+    (new Date(time).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / (24 * 60 * MINUTE),
+  )
+  if (days <= 0) return undefined
+  return days === 1 ? "tomorrow" : `on ${new Date(time).toLocaleDateString("en-US", { weekday: "long" })}`
+}
+
+function capitalize(text: string): string {
+  return text.slice(0, 1).toUpperCase() + text.slice(1)
 }
 
 /** The next time the clock shows this, today or tomorrow. */

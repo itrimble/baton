@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { describeUntil, parseKeepGoing } from "./keep-going"
+import { describeUntil, keepGoingChoices, parseKeepGoing, readTypedTime, timeLeft } from "./keep-going"
 
 const now = new Date(2026, 11, 26, 22, 30).getTime()
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime()
@@ -27,6 +27,31 @@ describe("keep going", () => {
 
   it("says how long it runs", () => {
     expect(describeUntil({})).toBe("until you stop it")
-    expect(describeUntil({ until: at(27, 7) })).toBe("until 7:00")
+    expect(describeUntil({ until: at(26, 23, 15) }, now)).toBe("until 11:15pm")
+    expect(describeUntil({ until: at(27, 0) }, now)).toBe("until 12am tomorrow")
+    expect(describeUntil({ until: at(27, 17) }, now)).toBe("until 5pm tomorrow")
+    expect(describeUntil({ until: at(29, 12) }, now)).toBe("until 12pm on Tuesday")
+    expect(timeLeft(at(27, 17), now)).toBe("18h left")
+    expect(timeLeft(at(26, 22, 50), now)).toBe("20m left")
+    expect(timeLeft(now, now)).toBe("finishing up")
+  })
+
+  it("offers times to pick, soonest first", () => {
+    expect(keepGoingChoices(now).map((choice) => `${choice.title}: ${choice.detail}`)).toEqual([
+      "For 8 hours: until 6:30am tomorrow",
+      "Until 7am tomorrow: 8h left",
+      "Until 5pm tomorrow: 18h left",
+      "For 24 hours: until 10:30pm tomorrow",
+      "Until I stop it: /abort stops it",
+    ])
+    for (const choice of keepGoingChoices(now)) expect(parseKeepGoing(choice.request, now).kind).toBe("on")
+  })
+
+  it("reads a time typed on its own, and nothing else", () => {
+    expect(readTypedTime(" 5pm ", now)).toBe("until 5pm")
+    expect(readTypedTime("17:30", now)).toBe("until 17:30")
+    expect(readTypedTime("10h", now)).toBe("10h")
+    for (const text of ["", "later", "5pm build a game", "25:00", "0h"])
+      expect(readTypedTime(text, now)).toBeUndefined()
   })
 })
