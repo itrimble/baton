@@ -30,6 +30,7 @@ import { DialogBatonImport } from "../../component/dialog-baton-import"
 import { DialogBatonSubscriptions } from "../../component/dialog-baton-subscriptions"
 import { DialogBatonMachines } from "../../component/dialog-baton-machines"
 import { DialogBatonHelp } from "../../component/dialog-baton-help"
+import { DialogBatonKeepGoing, keepGoingLabel } from "../../component/dialog-baton-keep-going"
 import { BatonPipeline } from "../../component/baton-pipeline"
 import { PermissionPrompt } from "../session/permission"
 import { getScrollAcceleration } from "../../util/scroll"
@@ -81,6 +82,10 @@ export function BatonWorkspace() {
   const [splitBias, setSplitBias] = createSignal<SplitBias>("balanced")
   const [animTick, setAnimTick] = createSignal(0)
   const [nowMs, setNowMs] = createSignal(Date.now())
+  // nowMs only moves while something is running. The time left also has to be right when nothing is.
+  const [clock, setClock] = createSignal(Date.now())
+  const clockTimer = setInterval(() => setClock(Date.now()), 20_000)
+  onCleanup(() => clearInterval(clockTimer))
   const [inputText, setInputText] = createSignal("")
   const [kept, setKept] = createSignal(false)
   const outcome = createMemo(() =>
@@ -581,7 +586,8 @@ export function BatonWorkspace() {
       case "keep-going":
       case "keepgoing":
       case "overnight":
-        void baton.keepGoing(arg)
+        if (arg.trim()) void baton.keepGoing(arg)
+        else openKeepGoing()
         return
       case "abort":
       case "stop":
@@ -1037,6 +1043,13 @@ export function BatonWorkspace() {
         run: () => dialog.replace(() => <DialogBatonStats baton={baton} />),
       },
       {
+        id: "baton.keep.going",
+        bind: "ctrl+f",
+        title: "Choose how long Baton keeps going by itself",
+        group: "Baton",
+        run: openKeepGoing,
+      },
+      {
         id: "baton.open.import",
         title: "Import global skills, plugins, and settings",
         group: "Baton",
@@ -1100,6 +1113,11 @@ export function BatonWorkspace() {
       },
     ],
   }))
+
+  function openKeepGoing() {
+    const typed = textarea && !textarea.isDestroyed ? textarea.plainText.trim() : ""
+    dialog.replace(() => <DialogBatonKeepGoing baton={baton} draft={typed !== "" && !typed.startsWith("/")} />)
+  }
 
   function applyHistoryText(text: string) {
     if (!textarea || textarea.isDestroyed) return
@@ -1771,6 +1789,11 @@ export function BatonWorkspace() {
                 {`[Tab] ${modeLabel()}`}
               </text>
             </box>
+            <box onMouseUp={openKeepGoing}>
+              <text fg={baton.keepGoingSetting() ? theme.text.action.primary.base : theme.text.muted} wrapMode="none">
+                {keepGoingLabel(baton, clock())}
+              </text>
+            </box>
             <box onMouseUp={cycleZoom}>
               <text fg={zoomTarget() === "none" ? theme.text.muted : theme.text.action.primary.base} wrapMode="none">
                 {zoomTarget() === "none" ? "[Ctrl+Z Zoom]" : `[Ctrl+Z ${zoomTarget()}]`}
@@ -1805,7 +1828,7 @@ export function BatonWorkspace() {
               </box>
             </Show>
           </box>
-          <Show when={dimensions().width >= 142}>
+          <Show when={dimensions().width >= 190}>
             <text fg={theme.text.faint} wrapMode="none" flexShrink={1}>
               /subs · /models · /machines · /zoom · /split · /thinking · /help
             </text>

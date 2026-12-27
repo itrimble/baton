@@ -171,7 +171,7 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
   {
     name: "keep-going",
     usage: "/keep-going [until 7am | 8h | off] [goal]",
-    description: "Keep improving the project by itself until a time, or until you stop it",
+    description: "Choose how long Baton keeps going by itself",
     aliases: ["keepgoing", "overnight"],
     takesArg: true,
     category: "Relay & Actions",

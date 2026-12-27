@@ -273,7 +273,7 @@ describe("keep going", () => {
     const paused = await test.run(built(), { keepGoing: () => ({ until: 50 }), now: () => time })
     expect(test.log).toEqual(["audit", "improve", "build Extra 1", "save Extra 1"])
     expect(paused.status).toBe("paused")
-    expect(paused.reason).toMatch(/^It worked until \d+:\d\d, as you asked\.$/)
+    expect(paused.reason).toMatch(/^It worked until \d{1,2}(:\d\d)?(am|pm), as you asked\.$/)
   })
 
   it("sets a failed improvement aside after a second try and carries on", async () => {
