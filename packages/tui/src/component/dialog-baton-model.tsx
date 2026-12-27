@@ -11,7 +11,7 @@ import { NF, providerIcon } from "../baton/icons"
 import { inferQuantization } from "../baton/telemetry"
 
 export function DialogBatonModel(props: {
-  role: "orchestrator" | "coder"
+  role: "orchestrator" | "coder" | "second"
   current: ModelSelection | null
   onSelect: (model: ModelSelection) => void
   onOpenMachines?: () => void

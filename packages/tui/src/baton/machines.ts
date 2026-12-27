@@ -7,6 +7,7 @@ import {
   asRecord,
   asString,
   formatBytesGiB,
+  labRouterApiUrl,
   parseOpenAiModels,
   type LabRouterSnapshot,
 } from "./telemetry"
@@ -537,7 +538,7 @@ export function mergeMachines(input: {
       isSelf: peer?.isSelf ?? normalizeHostKey(input.localHostname) === hostKey,
       sources,
       providerID: "lab",
-      baseURL: input.labRouter.url,
+      baseURL: labRouterApiUrl(input.labRouter.url),
       models,
       running: hostModels,
       endpoints: [],

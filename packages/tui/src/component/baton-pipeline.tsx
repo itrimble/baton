@@ -6,7 +6,7 @@ import { useTerminalDimensions } from "../util/terminal-dimensions"
 import { SplitBorder } from "../ui/border"
 import type { BatonPhase } from "../baton/types"
 import { NF, buildPipelineFrame, providerIcon } from "../baton/icons"
-import { formatBytesGiB, selectActiveHost } from "../baton/telemetry"
+import { selectActiveHost } from "../baton/telemetry"
 
 export type PipelineCompactLayout = {
   isCompact: boolean
@@ -108,15 +108,7 @@ export function BatonPipeline(props: {
     const active = selectActiveHost(baton.stats.labRouter, baton.state.coderModel?.modelID, selected?.name)
     const host = active.host
     if (!host) return selected?.name ?? baton.stats.hostname
-    if (shortOnly) return host.name
-    const parts = [host.name]
-    if (host.tps && host.tps > 0) parts.push(`${host.tps.toFixed(1)} t/s`)
-    if (host.gttUsedBytes && host.gttTotalBytes) {
-      parts.push(`${formatBytesGiB(host.gttUsedBytes)}/${formatBytesGiB(host.gttTotalBytes)}`)
-      return parts.join(" · ")
-    }
-    if (active.model?.quant) parts.push(active.model.quant)
-    return parts.join(" · ")
+    return host.name
   })
 
   return (
