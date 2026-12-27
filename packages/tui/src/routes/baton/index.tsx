@@ -30,6 +30,7 @@ import { DialogBatonImport } from "../../component/dialog-baton-import"
 import { DialogBatonSubscriptions } from "../../component/dialog-baton-subscriptions"
 import { DialogBatonMachines } from "../../component/dialog-baton-machines"
 import { DialogBatonHelp } from "../../component/dialog-baton-help"
+import { DialogBatonKeepGoing, keepGoingLabel } from "../../component/dialog-baton-keep-going"
 import { BatonPipeline } from "../../component/baton-pipeline"
 import { PermissionPrompt } from "../session/permission"
 import { getScrollAcceleration } from "../../util/scroll"
@@ -49,13 +50,7 @@ import {
 import { NF, batonPassBanner, phaseTagline, providerIcon } from "../../baton/icons"
 import { formatReadout, selectActiveHost } from "../../baton/telemetry"
 import { BatonDrawer, DRAWER_TABS, type DrawerTab } from "./drawer"
-import {
-  CliMessageFeed,
-  CollapsedPaneControl,
-  MessageFeed,
-  extractLatestFeedText,
-  formatModel,
-} from "./feeds"
+import { CliMessageFeed, CollapsedPaneControl, MessageFeed, extractLatestFeedText, formatModel } from "./feeds"
 import { BatonHeader } from "./header"
 import { BatonPairPane, pairTitle } from "./pair"
 
@@ -87,6 +82,10 @@ export function BatonWorkspace() {
   const [splitBias, setSplitBias] = createSignal<SplitBias>("balanced")
   const [animTick, setAnimTick] = createSignal(0)
   const [nowMs, setNowMs] = createSignal(Date.now())
+  // nowMs only moves while something is running. The time left also has to be right when nothing is.
+  const [clock, setClock] = createSignal(Date.now())
+  const clockTimer = setInterval(() => setClock(Date.now()), 20_000)
+  onCleanup(() => clearInterval(clockTimer))
   const [inputText, setInputText] = createSignal("")
   const [kept, setKept] = createSignal(false)
   const outcome = createMemo(() =>
@@ -122,7 +121,9 @@ export function BatonWorkspace() {
     if (mode() === "orchestrator") return "Ask the Cloud Orchestrator directly…"
     return "Send an edit instruction directly to the Local Coder…"
   })
-  const composerHeight = createMemo(() => computeComposerHeight(inputText() || placeholder(), Math.max(24, dimensions().width - 8)))
+  const composerHeight = createMemo(() =>
+    computeComposerHeight(inputText() || placeholder(), Math.max(24, dimensions().width - 8)),
+  )
   const splitGrow = createMemo(() => computeSplitGrow(splitBias()))
   const paneLayout = createMemo(() =>
     computePaneLayout({
@@ -193,10 +194,12 @@ export function BatonWorkspace() {
         toast.show({ variant: "info", message: "Working tree diff is empty" })
         return
       }
-      void clipboard.write(diffText).then(
-        () => toast.show({ variant: "info", message: `Copied unified diff (${diffText.split("\n").length} lines)` }),
-        toast.error,
-      )
+      void clipboard
+        .write(diffText)
+        .then(
+          () => toast.show({ variant: "info", message: `Copied unified diff (${diffText.split("\n").length} lines)` }),
+          toast.error,
+        )
       return
     }
     const targetPane: "orchestrator" | "coder" =
@@ -225,10 +228,9 @@ export function BatonWorkspace() {
       toast.show({ variant: "info", message: `No ${targetPane} reply to copy yet` })
       return
     }
-    void clipboard.write(text).then(
-      () => toast.show({ variant: "info", message: `Copied latest ${targetPane} reply` }),
-      toast.error,
-    )
+    void clipboard
+      .write(text)
+      .then(() => toast.show({ variant: "info", message: `Copied latest ${targetPane} reply` }), toast.error)
   }
 
   function confirmRevert() {
@@ -392,8 +394,7 @@ export function BatonWorkspace() {
 
   function cycleMode() {
     const current = mode()
-    const next: InputMode =
-      current === "handoff" ? "orchestrator" : current === "orchestrator" ? "coder" : "handoff"
+    const next: InputMode = current === "handoff" ? "orchestrator" : current === "orchestrator" ? "coder" : "handoff"
     setMode(next)
     setNowMs(Date.now())
     baton.pulseTransition(
@@ -582,6 +583,12 @@ export function BatonWorkspace() {
       case "resume":
         void baton.continueProject()
         return
+      case "keep-going":
+      case "keepgoing":
+      case "overnight":
+        if (arg.trim()) void baton.keepGoing(arg)
+        else openKeepGoing()
+        return
       case "abort":
       case "stop":
         void baton.abort()
@@ -716,8 +723,7 @@ export function BatonWorkspace() {
       default:
         toast.show({
           variant: "info",
-          message:
-            "Try /subs, /models, /settings, /stats, /import, /skills, /mcp, /themes, /help, /classic",
+          message: "Try /subs, /models, /settings, /stats, /import, /skills, /mcp, /themes, /help, /classic",
         })
         return
     }
@@ -727,11 +733,7 @@ export function BatonWorkspace() {
     const layout = paneLayout()
     const preferred =
       paneOverride ??
-      (zoomTarget() === "orchestrator"
-        ? "orchestrator"
-        : zoomTarget() === "coder"
-          ? "coder"
-          : scrollPane())
+      (zoomTarget() === "orchestrator" ? "orchestrator" : zoomTarget() === "coder" ? "coder" : scrollPane())
     const pane =
       preferred === "orchestrator" && layout.orchestrator !== "expanded" && layout.coder === "expanded"
         ? "coder"
@@ -1041,6 +1043,13 @@ export function BatonWorkspace() {
         run: () => dialog.replace(() => <DialogBatonStats baton={baton} />),
       },
       {
+        id: "baton.keep.going",
+        bind: "ctrl+f",
+        title: "Choose how long Baton keeps going by itself",
+        group: "Baton",
+        run: openKeepGoing,
+      },
+      {
         id: "baton.open.import",
         title: "Import global skills, plugins, and settings",
         group: "Baton",
@@ -1104,6 +1113,11 @@ export function BatonWorkspace() {
       },
     ],
   }))
+
+  function openKeepGoing() {
+    const typed = textarea && !textarea.isDestroyed ? textarea.plainText.trim() : ""
+    dialog.replace(() => <DialogBatonKeepGoing baton={baton} draft={typed !== "" && !typed.startsWith("/")} />)
+  }
 
   function applyHistoryText(text: string) {
     if (!textarea || textarea.isDestroyed) return
@@ -1177,11 +1191,7 @@ export function BatonWorkspace() {
   }))
 
   const activeCluster = createMemo(() =>
-    selectActiveHost(
-      baton.stats.labRouter,
-      baton.state.coderModel?.modelID,
-      baton.activeMachine()?.name,
-    ),
+    selectActiveHost(baton.stats.labRouter, baton.state.coderModel?.modelID, baton.activeMachine()?.name),
   )
 
   const telemetryLine = createMemo(() => {
@@ -1335,14 +1345,23 @@ export function BatonWorkspace() {
             }}
             flexShrink={0}
           >
-            <text fg={theme.text.action.primary.base} wrapMode="none">[Expand Both]</text>
+            <text fg={theme.text.action.primary.base} wrapMode="none">
+              [Expand Both]
+            </text>
           </box>
         </box>
       </Show>
 
       {/* Dual-Pane Split Viewport */}
       <Show when={paneLayout().splitContainerVisible}>
-        <box flexGrow={1} minHeight={3} overflow="hidden" flexDirection={wide() ? "row" : "column"} gap={1} paddingTop={0}>
+        <box
+          flexGrow={1}
+          minHeight={3}
+          overflow="hidden"
+          flexDirection={wide() ? "row" : "column"}
+          gap={1}
+          paddingTop={0}
+        >
           {/* Left/Top Pane: Cloud Orchestrator */}
           <Show when={paneLayout().orchestrator === "collapsed"}>
             <CollapsedPaneControl
@@ -1360,7 +1379,9 @@ export function BatonWorkspace() {
           </Show>
           <Show when={paneLayout().orchestrator === "expanded"}>
             <box
-              flexGrow={zoomTarget() === "orchestrator" || paneLayout().coder === "collapsed" ? 1 : splitGrow().orchestrator}
+              flexGrow={
+                zoomTarget() === "orchestrator" || paneLayout().coder === "collapsed" ? 1 : splitGrow().orchestrator
+              }
               flexBasis={0}
               minWidth={0}
               minHeight={0}
@@ -1383,17 +1404,40 @@ export function BatonWorkspace() {
                 <box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
                   <Show when={orchAway()}>
                     <box onMouseUp={() => scrollPaneToBottom("orchestrator")}>
-                      <text fg={theme.text.action.primary.base} wrapMode="none">[↓ Live]</text>
+                      <text fg={theme.text.action.primary.base} wrapMode="none">
+                        [↓ Live]
+                      </text>
                     </box>
                   </Show>
-                  <box onMouseUp={() => { setScrollPane("orchestrator"); scrollActivePane(-6, "orchestrator") }}>
-                    <text fg={theme.text.faint} wrapMode="none">[▲]</text>
+                  <box
+                    onMouseUp={() => {
+                      setScrollPane("orchestrator")
+                      scrollActivePane(-6, "orchestrator")
+                    }}
+                  >
+                    <text fg={theme.text.faint} wrapMode="none">
+                      [▲]
+                    </text>
                   </box>
-                  <box onMouseUp={() => { setScrollPane("orchestrator"); scrollActivePane(6, "orchestrator") }}>
-                    <text fg={theme.text.faint} wrapMode="none">[▼]</text>
+                  <box
+                    onMouseUp={() => {
+                      setScrollPane("orchestrator")
+                      scrollActivePane(6, "orchestrator")
+                    }}
+                  >
+                    <text fg={theme.text.faint} wrapMode="none">
+                      [▼]
+                    </text>
                   </box>
-                  <box onMouseUp={() => { setPaneCollapsed("orchestrator", true); if (coderCollapsed()) setDrawerOpen(true) }}>
-                    <text fg={theme.text.faint} wrapMode="none">[–]</text>
+                  <box
+                    onMouseUp={() => {
+                      setPaneCollapsed("orchestrator", true)
+                      if (coderCollapsed()) setDrawerOpen(true)
+                    }}
+                  >
+                    <text fg={theme.text.faint} wrapMode="none">
+                      [–]
+                    </text>
                   </box>
                   <Show
                     when={orchestratorBusy()}
@@ -1478,17 +1522,40 @@ export function BatonWorkspace() {
                 <box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
                   <Show when={coderAway()}>
                     <box onMouseUp={() => scrollPaneToBottom("coder")}>
-                      <text fg={theme.text.action.primary.base} wrapMode="none">[↓ Live]</text>
+                      <text fg={theme.text.action.primary.base} wrapMode="none">
+                        [↓ Live]
+                      </text>
                     </box>
                   </Show>
-                  <box onMouseUp={() => { setScrollPane("coder"); scrollActivePane(-6, "coder") }}>
-                    <text fg={theme.text.faint} wrapMode="none">[▲]</text>
+                  <box
+                    onMouseUp={() => {
+                      setScrollPane("coder")
+                      scrollActivePane(-6, "coder")
+                    }}
+                  >
+                    <text fg={theme.text.faint} wrapMode="none">
+                      [▲]
+                    </text>
                   </box>
-                  <box onMouseUp={() => { setScrollPane("coder"); scrollActivePane(6, "coder") }}>
-                    <text fg={theme.text.faint} wrapMode="none">[▼]</text>
+                  <box
+                    onMouseUp={() => {
+                      setScrollPane("coder")
+                      scrollActivePane(6, "coder")
+                    }}
+                  >
+                    <text fg={theme.text.faint} wrapMode="none">
+                      [▼]
+                    </text>
                   </box>
-                  <box onMouseUp={() => { setPaneCollapsed("coder", true); if (orchCollapsed()) setDrawerOpen(true) }}>
-                    <text fg={theme.text.faint} wrapMode="none">[–]</text>
+                  <box
+                    onMouseUp={() => {
+                      setPaneCollapsed("coder", true)
+                      if (orchCollapsed()) setDrawerOpen(true)
+                    }}
+                  >
+                    <text fg={theme.text.faint} wrapMode="none">
+                      [–]
+                    </text>
                   </box>
                   <Show
                     when={coderBusy()}
@@ -1517,38 +1584,38 @@ export function BatonWorkspace() {
                 />
               </Show>
               <Show when={!showPair()}>
-              <Show
-                when={!useCliCoder()}
-                fallback={
-                  <CliMessageFeed
-                    messages={baton.state.coderCliMessages}
-                    harnessName={cliHarnessDisplayName(baton.state.coderModel)}
-                    nowMs={nowMs}
-                    emptyTitle={`Local Coder (${cliHarnessDisplayName(baton.state.coderModel)})`}
-                    emptyHint="Applies plans directly in the workspace via your CLI subscription. Press Ctrl+K / Ctrl+U to switch."
+                <Show
+                  when={!useCliCoder()}
+                  fallback={
+                    <CliMessageFeed
+                      messages={baton.state.coderCliMessages}
+                      harnessName={cliHarnessDisplayName(baton.state.coderModel)}
+                      nowMs={nowMs}
+                      emptyTitle={`Local Coder (${cliHarnessDisplayName(baton.state.coderModel)})`}
+                      emptyHint="Applies plans directly in the workspace via your CLI subscription. Press Ctrl+K / Ctrl+U to switch."
+                      accentColor={coderAccent}
+                      orchestratorAccent={orchestratorAccent}
+                      scrollRef={(box) => (coderScroll = box)}
+                      onScrollFocus={() => setScrollPane("coder")}
+                      onAwayChange={setCoderAway}
+                    />
+                  }
+                >
+                  <MessageFeed
+                    sessionID={baton.state.coderSessionID}
+                    emptyTitle="Local Coder (Editor & Tools)"
+                    emptyHint="Applies the Architect's plan with file edits and tools. Press Ctrl+K to pick your Local Coder."
                     accentColor={coderAccent}
                     orchestratorAccent={orchestratorAccent}
+                    showThinking={showThinking}
+                    showCode={showCode}
+                    onToggleThinking={() => setShowThinking((v) => !v)}
+                    onOpenDiff={openDiffDrawer}
                     scrollRef={(box) => (coderScroll = box)}
                     onScrollFocus={() => setScrollPane("coder")}
                     onAwayChange={setCoderAway}
                   />
-                }
-              >
-                <MessageFeed
-                  sessionID={baton.state.coderSessionID}
-                  emptyTitle="Local Coder (Editor & Tools)"
-                  emptyHint="Applies the Architect's plan with file edits and tools. Press Ctrl+K to pick your Local Coder."
-                  accentColor={coderAccent}
-                  orchestratorAccent={orchestratorAccent}
-                  showThinking={showThinking}
-                  showCode={showCode}
-                  onToggleThinking={() => setShowThinking((v) => !v)}
-                  onOpenDiff={openDiffDrawer}
-                  scrollRef={(box) => (coderScroll = box)}
-                  onScrollFocus={() => setScrollPane("coder")}
-                  onAwayChange={setCoderAway}
-                />
-              </Show>
+                </Show>
               </Show>
             </box>
           </Show>
@@ -1572,9 +1639,7 @@ export function BatonWorkspace() {
       />
 
       <Show
-        when={
-          baton.runsInOtherWindow() ? "Another Baton window is working on this project." : projectNote(baton.state)
-        }
+        when={baton.runsInOtherWindow() ? "Another Baton window is working on this project." : projectNote(baton.state)}
       >
         {(note) => (
           <box flexShrink={0} flexDirection="row" gap={2} paddingLeft={2} paddingRight={2}>
@@ -1601,7 +1666,13 @@ export function BatonWorkspace() {
           {`${NF.spark} Approved. ${baton.state.saveNote ?? "/keep commits the changes."}`}
         </text>
       </Show>
-      <Show when={outcome() === "decide" && !(showPair() && !baton.state.pairRun?.landed) && !(baton.state.project && baton.state.diffStats.files === 0)}>
+      <Show
+        when={
+          outcome() === "decide" &&
+          !(showPair() && !baton.state.pairRun?.landed) &&
+          !(baton.state.project && baton.state.diffStats.files === 0)
+        }
+      >
         <box
           flexShrink={0}
           flexDirection="row"
@@ -1628,13 +1699,19 @@ export function BatonWorkspace() {
                 fillCommand("Revise: ")
               }}
             >
-              <text fg={theme.text.action.primary.base} wrapMode="none">[Revise...]</text>
+              <text fg={theme.text.action.primary.base} wrapMode="none">
+                [Revise...]
+              </text>
             </box>
             <box onMouseUp={openDiffDrawer}>
-              <text fg={theme.text.action.primary.base} wrapMode="none">[Full Diff]</text>
+              <text fg={theme.text.action.primary.base} wrapMode="none">
+                [Full Diff]
+              </text>
             </box>
             <box onMouseUp={confirmRevert}>
-              <text fg={theme.text.feedback.error.base} wrapMode="none">[Revert]</text>
+              <text fg={theme.text.feedback.error.base} wrapMode="none">
+                [Revert]
+              </text>
             </box>
           </box>
         </box>
@@ -1712,6 +1789,11 @@ export function BatonWorkspace() {
                 {`[Tab] ${modeLabel()}`}
               </text>
             </box>
+            <box onMouseUp={openKeepGoing}>
+              <text fg={baton.keepGoingSetting() ? theme.text.action.primary.base : theme.text.muted} wrapMode="none">
+                {keepGoingLabel(baton, clock())}
+              </text>
+            </box>
             <box onMouseUp={cycleZoom}>
               <text fg={zoomTarget() === "none" ? theme.text.muted : theme.text.action.primary.base} wrapMode="none">
                 {zoomTarget() === "none" ? "[Ctrl+Z Zoom]" : `[Ctrl+Z ${zoomTarget()}]`}
@@ -1729,7 +1811,9 @@ export function BatonWorkspace() {
                 </text>
               </box>
               <box onMouseUp={() => void baton.runReviewNow()}>
-                <text fg={theme.text.muted} wrapMode="none">[Ctrl+R Rev]</text>
+                <text fg={theme.text.muted} wrapMode="none">
+                  [Ctrl+R Rev]
+                </text>
               </box>
               <box
                 onMouseUp={() => {
@@ -1738,11 +1822,13 @@ export function BatonWorkspace() {
                   void baton.runTestsNow()
                 }}
               >
-                <text fg={theme.text.muted} wrapMode="none">[Ctrl+T Test]</text>
+                <text fg={theme.text.muted} wrapMode="none">
+                  [Ctrl+T Test]
+                </text>
               </box>
             </Show>
           </box>
-          <Show when={dimensions().width >= 142}>
+          <Show when={dimensions().width >= 190}>
             <text fg={theme.text.faint} wrapMode="none" flexShrink={1}>
               /subs · /models · /machines · /zoom · /split · /thinking · /help
             </text>

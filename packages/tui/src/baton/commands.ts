@@ -1,8 +1,4 @@
-export type BatonSlashCategory =
-  | "Subscriptions & Models"
-  | "Relay & Actions"
-  | "Workspace & Telemetry"
-  | "System"
+export type BatonSlashCategory = "Subscriptions & Models" | "Relay & Actions" | "Workspace & Telemetry" | "System"
 
 export type BatonSlashCommand = {
   name: string
@@ -173,6 +169,14 @@ export const BATON_SLASH_COMMANDS: readonly BatonSlashCommand[] = [
     category: "Relay & Actions",
   },
   {
+    name: "keep-going",
+    usage: "/keep-going [until 7am | 8h | off] [goal]",
+    description: "Choose how long Baton keeps going by itself",
+    aliases: ["keepgoing", "overnight"],
+    takesArg: true,
+    category: "Relay & Actions",
+  },
+  {
     name: "abort",
     usage: "/abort",
     description: "Stop the active run (a project pauses; /continue carries on)",
@@ -266,9 +270,7 @@ export function resolveSlashCommand(cmdName: string): BatonSlashCommand | undefi
   const needle = cmdName.trim().toLowerCase()
   if (!needle) return undefined
   return BATON_SLASH_COMMANDS.find(
-    (cmd) =>
-      cmd.name.toLowerCase() === needle ||
-      Boolean(cmd.aliases?.some((alias) => alias.toLowerCase() === needle)),
+    (cmd) => cmd.name.toLowerCase() === needle || Boolean(cmd.aliases?.some((alias) => alias.toLowerCase() === needle)),
   )
 }
 
@@ -292,8 +294,7 @@ export function filterSlashCommands(rawInput: string, limit = 8): BatonSlashComm
   if (!query) {
     return BATON_SLASH_COMMANDS.slice(0, limit)
   }
-  return BATON_SLASH_COMMANDS
-    .map((cmd) => ({ cmd, score: commandMatchScore(cmd, query) }))
+  return BATON_SLASH_COMMANDS.map((cmd) => ({ cmd, score: commandMatchScore(cmd, query) }))
     .filter((entry) => entry.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)

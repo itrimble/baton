@@ -16,12 +16,13 @@ import {
   formatTtft,
   renderMeterBar,
 } from "../../baton/telemetry"
-import { currentMilestone, type MilestoneStatus } from "../../baton/project"
+import { currentMilestone, settledImprovements, type MilestoneStatus } from "../../baton/project"
 import { formatRunTiming, formatWallTime } from "../../baton/timing"
 import { taskMarker } from "./feeds"
 
 function milestoneMarker(status: MilestoneStatus): string {
   if (status === "done") return "[x]"
+  if (status === "set_aside") return "[-]"
   return status === "pending" ? "[ ]" : "[~]"
 }
 
@@ -144,6 +145,17 @@ export function BatonDrawer(props: {
                       </For>
                       <text fg={theme.text.base}>{currentMilestone(project())?.title ?? "Whole project"}</text>
                     </box>
+                  )}
+                </Show>
+                <Show when={props.baton.state.project}>
+                  {(project) => (
+                    <For each={settledImprovements(project()).toReversed()}>
+                      {(item) => (
+                        <text fg={item.status === "done" ? theme.text.muted : theme.text.feedback.warning.base}>
+                          {`${milestoneMarker(item.status)} ${item.title}${item.commit ? ` (commit ${item.commit})` : ""}${item.note ? `: ${item.note}` : ""}`}
+                        </text>
+                      )}
+                    </For>
                   )}
                 </Show>
                 <Show when={props.baton.state.pairRun?.note}>
